@@ -30,7 +30,7 @@
   "devDependencies": {
     "@open-wc/testing": "^5.0.0",
     "@types/d3": "^7.4.3",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.0",
     "@web/test-runner-commands": "^1.0.1",
     "happy-dom": "^21.0.4",
