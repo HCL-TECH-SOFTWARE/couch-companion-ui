@@ -70,6 +70,20 @@ interface SortField {
   direction: "asc" | "desc";
 }
 
+/**
+ * `{"field": value}` with a plain value is Mango's shorthand for `{"field": {"$eq": value}}`.
+ * The builder has to hold it as that condition: it re-derives the whole selector from what it
+ * holds, so a condition it skipped would drop out of the query the next time anything is edited.
+ */
+function shorthandEquality(field: string, value: unknown): Condition {
+  return {
+    id: `cond-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    field,
+    operator: "$eq",
+    value,
+  };
+}
+
 // Operator-specific value parsing (like React App.tsx)
 function parseValue(val: string, op: string): unknown {
   if (op === "$exists") return val === "true" || val === "1";
@@ -852,6 +866,8 @@ export class CcaMango extends CcaElement {
               value: opValue,
             });
           }
+        } else {
+          rootGroup.conditions.push(shorthandEquality(key, value));
         }
       }
     }
@@ -895,6 +911,8 @@ export class CcaMango extends CcaElement {
                 value: opValue,
               };
             }
+          } else {
+            return shorthandEquality(key, value);
           }
         }
       }

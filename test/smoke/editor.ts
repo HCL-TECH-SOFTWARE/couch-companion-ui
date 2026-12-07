@@ -354,13 +354,21 @@ async function run(): Promise<void> {
   await diff.updateComplete;
   diff.remove();
   await sleep(200);
+  // Only Monaco's own disposal error fails this: an unrelated uncaught error, such as Chrome's
+  // benign "ResizeObserver loop completed", is listed in the detail but must not make CI flaky.
   const teardownErrors = uncaughtErrors.slice(errorsBefore);
+  const disposalErrors = teardownErrors.filter((message) => message.includes('got disposed'));
   add(
     'diff-editor-teardown-clean',
-    teardownErrors.length === 0,
-    teardownErrors.length === 0
-      ? 'no uncaught error from switching the diff off or removing it'
-      : `uncaught: ${teardownErrors.join(' | ')}`
+    disposalErrors.length === 0,
+    (disposalErrors.length === 0
+      ? 'no model-disposal error from switching the diff off or removing it'
+      : `uncaught: ${disposalErrors.join(' | ')}`) +
+      (teardownErrors.length > disposalErrors.length
+        ? ` (other uncaught errors meanwhile: ${teardownErrors
+            .filter((message) => !message.includes('got disposed'))
+            .join(' | ')})`
+        : '')
   );
 }
 

@@ -154,6 +154,32 @@ describe("cca-mango — selector JSON typed into the editor", () => {
     expect(conditions[0]).toMatchObject({ field: "type", operator: "$eq", value: "fruit" });
   });
 
+  it("shows Mango's shorthand equality in the builder as an $eq condition", async () => {
+    const el = await mount();
+
+    await type(el, '{"type": "fruit", "deleted": null}');
+
+    const conditions = mangoOf(el)._rootGroup.conditions;
+    expect(conditions.map((c: any) => [c.field, c.operator, c.value])).toEqual([
+      ["type", "$eq", "fruit"],
+      ["deleted", "$eq", null],
+    ]);
+  });
+
+  it("survives the builder rebuilding the selector afterwards", async () => {
+    // Resample, the sort controls and every builder edit re-derive the selector from the builder.
+    // A typed condition the builder could not represent would silently vanish from the query.
+    const el = await mount();
+    await type(el, '{"type": "fruit"}');
+
+    mangoOf(el)._updateQuery();
+    await settle(el);
+    el._runQuery();
+    await settle(el);
+
+    expect(lastSentSelector()).toEqual({ type: { $eq: "fruit" } });
+  });
+
   it("keeps the sort set in the builder", async () => {
     const el = await mount();
     const mango = mangoOf(el);
