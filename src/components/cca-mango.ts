@@ -763,7 +763,12 @@ export class CcaMango extends CcaElement {
     if (changed.has("query") && !this._isUpdatingQuery) {
       // If query is a wrapped mango query (has selector property), extract selector
       const selectorOnly = this.query?.selector ?? this.query ?? {};
-      this._selectorJson = JSON.stringify(selectorOnly, null, 2);
+      // Hosts hand every `cca-mango-change` straight back as `.query`. When that is just the
+      // selector the editor already holds, re-printing it would replace the user's text — and
+      // move their cursor — in the middle of typing it.
+      if (!this._selectorJsonHolds(selectorOnly)) {
+        this._selectorJson = JSON.stringify(selectorOnly, null, 2);
+      }
       this._initializeFromQuery();
       this._isUpdatingQuery = false;
     }
@@ -1249,6 +1254,15 @@ export class CcaMango extends CcaElement {
     const selector = this._groupToSelector(clonedRootGroup);
     this._isValid = Object.keys(selector).length > 0;
 
+    this._selectorJson = JSON.stringify(selector, null, 2);
+    this._emitQuery(selector);
+  }
+
+  /**
+   * Publishes `selector` together with the sort and fields the builder holds, whichever side —
+   * builder or editor — the selector came from.
+   */
+  private _emitQuery(selector: Record<string, any>) {
     const mangoQuery: Record<string, any> = { selector };
     if (
       this._sortFields.length > 0 &&
@@ -1265,7 +1279,6 @@ export class CcaMango extends CcaElement {
         .filter(Boolean);
     }
 
-    this._selectorJson = JSON.stringify(selector, null, 2);
     this.dispatchEvent(
       new CustomEvent("cca-mango-change", {
         detail: { query: mangoQuery },
@@ -1275,36 +1288,58 @@ export class CcaMango extends CcaElement {
     );
   }
 
+  /** Whether `_selectorJson` already describes `selector`, however it happens to be laid out. */
+  private _selectorJsonHolds(selector: unknown): boolean {
+    try {
+      return (
+        JSON.stringify(JSON.parse(this._selectorJson)) ===
+        JSON.stringify(selector)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Takes the selector typed into the editor as the query: into the builder, and out to the
+   * host as `cca-mango-change`. Runs on every edit, so it must never write back into the editor
+   * text the user is still typing — see `updated()`.
+   */
   private _onEditorChange(json: string) {
     if (this.readOnly) return;
 
+    let parsed: any;
     try {
-      const parsed = JSON.parse(json);
-      // Normalize: extract selector if this is a wrapped query
-      const selectorOnly = parsed?.selector ?? parsed;
-      this._selectorJson = JSON.stringify(selectorOnly, null, 2);
-
-      const validation = validateSelectorOperators(selectorOnly);
-      this._validationErrors =
-        validation.unsupported.length > 0
-          ? [`Unsupported operators: ${validation.unsupported.join(", ")}`]
-          : [];
-
-      // Build full mango query for event. Paging is the screen's, not the builder's — see
-      // _updateQuery() on why no limit/skip rides along.
-      const mangoQuery: Record<string, any> = { selector: selectorOnly };
-
-      this.query = selectorOnly;
-      this.dispatchEvent(
-        new CustomEvent("cca-mango-change", {
-          detail: { query: mangoQuery },
-          bubbles: true,
-          composed: true,
-        }),
-      );
+      parsed = JSON.parse(json);
     } catch (err) {
       this._validationErrors = [`Invalid JSON: ${(err as Error).message}`];
+      return;
     }
+    // Normalize: extract selector if this is a wrapped query
+    const selectorOnly = parsed?.selector ?? parsed;
+    if (
+      typeof selectorOnly !== "object" ||
+      selectorOnly === null ||
+      Array.isArray(selectorOnly)
+    ) {
+      this._validationErrors = ["Selector must be a JSON object."];
+      return;
+    }
+
+    // `_selectorJson` is bound back into the editor's `value`, so it keeps the user's own text.
+    // Only a pasted `{"selector": …}` envelope is re-printed, as the bare selector it stands for.
+    this._selectorJson =
+      selectorOnly === parsed ? json : JSON.stringify(selectorOnly, null, 2);
+    this._rootGroup = this._parseQueryToGroup(selectorOnly);
+    this._isValid = Object.keys(selectorOnly).length > 0;
+
+    const validation = validateSelectorOperators(selectorOnly);
+    this._validationErrors =
+      validation.unsupported.length > 0
+        ? [`Unsupported operators: ${validation.unsupported.join(", ")}`]
+        : [];
+
+    this._emitQuery(selectorOnly);
   }
 
   private async _retrieveAvailableFieldNames() {
@@ -1657,7 +1692,7 @@ export class CcaMango extends CcaElement {
             .value=${this._selectorJson}
             .language=${"json"}
             ?readOnly=${this.readOnly}
-            @cca-editor-change=${(e: CustomEvent) => this._onEditorChange(e.detail.value)}
+            @change=${(e: CustomEvent) => this._onEditorChange(e.detail.value)}
             style="width: 100%; height: 99%; min-height: 0; display: flex;"
           ></cca-monaco-editor>
         </div>

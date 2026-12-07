@@ -62,6 +62,10 @@ import {
 } from '../services/editor-theme.js';
 import { resolveWaColors } from '../services/wa-color.js';
 import { resolveWaTypography } from '../services/wa-typography.js';
+import {
+  isAnonymousFunctionNameMarker,
+  isAnonymousFunctionSource,
+} from '../services/couch-function-source.js';
 
 self.MonacoEnvironment = {
   getWorker(_: any, label: string) {
@@ -70,6 +74,35 @@ self.MonacoEnvironment = {
     return new editorWorker();
   }
 };
+
+let couchFunctionMarkerFilter: monaco.IDisposable | undefined;
+
+/**
+ * Every JavaScript model here holds a CouchDB function, and TypeScript's syntax check flags every
+ * one of them "Identifier expected." (1003) — see `isAnonymousFunctionNameMarker`. Monaco's
+ * TypeScript support publishes its markers under the language id as owner; this takes that one
+ * marker back out as they arrive, for plain and diff editors alike. Markers are only re-set when one
+ * was dropped, so the change event that re-setting raises finds nothing more to do. Both events are
+ * delivered as microtasks, so the dropped squiggle is never painted.
+ *
+ * Installed once, by the first editor build rather than at import: asking Monaco for its marker
+ * service starts every one of its standalone services, document-level clipboard listeners
+ * included, and merely loading this module must not do that.
+ */
+function filterCouchFunctionMarkers() {
+  couchFunctionMarkerFilter ??= monaco.editor.onDidChangeMarkers((resources) => {
+    for (const resource of resources) {
+      const model = monaco.editor.getModel(resource);
+      if (!model || model.getLanguageId() !== 'javascript') continue;
+      const markers = monaco.editor.getModelMarkers({ owner: 'javascript', resource });
+      const source = model.getValue();
+      const kept = markers.filter((marker) => !isAnonymousFunctionNameMarker(source, marker));
+      if (kept.length < markers.length) {
+        monaco.editor.setModelMarkers(model, 'javascript', kept);
+      }
+    }
+  });
+}
 
 @customElement('cca-monaco-editor')
 export class CcaMonacoEditor extends LitElement {
@@ -111,7 +144,7 @@ export class CcaMonacoEditor extends LitElement {
   private async formatWithPrettier(code: string): Promise<string> {
     try {
       // Check if it's a CouchDB function (starts with "function(" without a name)
-      const isCouchDBFunction = /^\s*function\s*\(/.test(code);
+      const isCouchDBFunction = isAnonymousFunctionSource(code);
 
       // Wrap in parentheses to make it a valid expression for Prettier
       const codeToFormat = isCouchDBFunction ? `(${code})` : code;
@@ -299,13 +332,15 @@ export class CcaMonacoEditor extends LitElement {
     this._completionDisposable?.dispose();
     this._completionDisposable = undefined;
 
+    // The diff editor before the models it shows: Monaco throws "TextModel got disposed before
+    // DiffEditorWidget model got reset" for any model disposed while a live diff editor holds it.
+    this.diffEditor?.dispose();
+    this.diffEditor = undefined;
+
     this._originalModel?.dispose();
     this._modifiedModel?.dispose();
     this._originalModel = undefined;
     this._modifiedModel = undefined;
-
-    this.diffEditor?.dispose();
-    this.diffEditor = undefined;
 
     this.editor?.dispose();
     this.editor = undefined;
@@ -461,6 +496,7 @@ export class CcaMonacoEditor extends LitElement {
     if (this.diffMode ? this.diffEditor : this.editor) return false;
 
     this._teardown();
+    filterCouchFunctionMarkers();
     if (this.diffMode) {
       this._buildDiffEditor(container);
     } else {
