@@ -58,6 +58,18 @@ const monacoState = vi.hoisted(() => ({
   editors: [] as Recorded[],
   diffEditors: [] as Recorded[],
   completions: [] as RecordedCompletion[],
+  /** Every `dispose()` of a diff editor or a model, in call order. */
+  disposals: [] as Array<'diffEditor' | 'model'>,
+  /** The component's `onDidChangeMarkers` listener, installed by its first editor build. */
+  markerListener: undefined as undefined | ((resources: unknown[]) => void),
+  /** How many `onDidChangeMarkers` listeners have been registered — never reset. */
+  markerRegistrations: 0,
+  /** What `getModel(resource)` finds, keyed by resource. */
+  models: new Map<unknown, { languageId: string; value: string }>(),
+  /** What `getModelMarkers({ resource })` returns, keyed by resource. */
+  markers: new Map<unknown, unknown[]>(),
+  /** Every `setModelMarkers()` call. */
+  markerSets: [] as Array<{ resource: unknown; owner: string; markers: unknown[] }>,
 }));
 
 /*
@@ -125,17 +137,40 @@ vi.mock('monaco-editor/editor', () => {
           },
           dispose: () => {
             rec.disposed = true;
+            monacoState.disposals.push('diffEditor');
           },
         };
       },
       createModel: () => ({
         getValue: () => '',
         setValue: () => {},
-        dispose: () => {},
+        dispose: () => {
+          monacoState.disposals.push('model');
+        },
       }),
       setModelLanguage: () => {},
       defineTheme: () => {},
       setTheme: () => {},
+      onDidChangeMarkers: (listener: (resources: unknown[]) => void) => {
+        monacoState.markerRegistrations++;
+        monacoState.markerListener = listener;
+        return { dispose() {} };
+      },
+      getModel: (resource: unknown) => {
+        const model = monacoState.models.get(resource);
+        return (
+          model && {
+            uri: resource,
+            getLanguageId: () => model.languageId,
+            getValue: () => model.value,
+          }
+        );
+      },
+      getModelMarkers: ({ resource }: { resource: unknown }) =>
+        monacoState.markers.get(resource) ?? [],
+      setModelMarkers: (model: { uri: unknown }, owner: string, markers: unknown[]) => {
+        monacoState.markerSets.push({ resource: model.uri, owner, markers });
+      },
     },
     languages: {
       registerCompletionItemProvider: (language: string, provider: unknown) => {
@@ -181,6 +216,9 @@ globalThis.ResizeObserver = RecordingResizeObserver as unknown as typeof ResizeO
 import '../src/components/cca-monaco-editor.js';
 import type { CcaMonacoEditor } from '../src/components/cca-monaco-editor.js';
 
+/** Read before any test mounts anything: what loading the module alone registered. */
+const markerRegistrationsAtImport = monacoState.markerRegistrations;
+
 async function mount(props: Partial<CcaMonacoEditor>): Promise<CcaMonacoEditor> {
   const el = document.createElement('cca-monaco-editor');
   Object.assign(el, props);
@@ -221,6 +259,10 @@ afterEach(() => {
   monacoState.editors.length = 0;
   monacoState.diffEditors.length = 0;
   monacoState.completions.length = 0;
+  monacoState.disposals.length = 0;
+  monacoState.models.clear();
+  monacoState.markers.clear();
+  monacoState.markerSets.length = 0;
 });
 
 afterAll(() => {
@@ -471,6 +513,83 @@ describe('cca-monaco-editor — ResizeObserver survives the mount (#23)', () => 
     el.remove();
 
     expect(liveResizeObservers()).toHaveLength(0);
+  });
+});
+
+/*
+ * Monaco's diff editor throws "TextModel got disposed before DiffEditorWidget model got reset" —
+ * an unhandled error, every time — if a model it is showing is disposed while it is still alive.
+ * Leaving the view editor with "Show Diff" on did exactly that.
+ */
+describe('cca-monaco-editor — diff editor is disposed before its models', () => {
+  it('when the element leaves the DOM', async () => {
+    const el = await mount({ diffMode: true, value: 'a', originalValue: 'b' });
+
+    el.remove();
+
+    expect(monacoState.disposals).toEqual(['diffEditor', 'model', 'model']);
+  });
+
+  it('when diffMode is turned off', async () => {
+    const el = await mount({ diffMode: true, value: 'a', originalValue: 'b' });
+
+    el.diffMode = false;
+    await el.updateComplete;
+
+    expect(monacoState.disposals).toEqual(['diffEditor', 'model', 'model']);
+  });
+});
+
+/*
+ * TypeScript flags every CouchDB function "Identifier expected." at the `(` of `function (doc)`.
+ * Which marker that is, is `isAnonymousFunctionNameMarker`'s business (test/couch-function-source
+ * .test.ts); these pin how the component applies it to what Monaco publishes. The real worker's
+ * output is checked in a browser by test/smoke/editor.ts.
+ */
+describe('cca-monaco-editor — CouchDB function "Identifier expected." marker', () => {
+  const resource = { path: '/inmemory/1' };
+  const nameExpected = { code: '1003', startLineNumber: 1, startColumn: 10, message: 'Identifier expected.' };
+  const realError = { code: '1005', startLineNumber: 2, startColumn: 12, message: "')' expected." };
+
+  beforeEach(async () => {
+    await mount({ value: 'a' });
+  });
+
+  it('is not filtered by merely importing the module — that would start all of Monaco', () => {
+    expect(markerRegistrationsAtImport).toBe(0);
+  });
+
+  it('is filtered by one listener, however many editors are built', async () => {
+    await mount({ value: 'b' });
+    await mount({ diffMode: true, value: 'c' });
+
+    expect(monacoState.markerRegistrations).toBe(1);
+  });
+
+  const publish = (languageId: string, value: string, markers: unknown[]) => {
+    monacoState.models.set(resource, { languageId, value });
+    monacoState.markers.set(resource, markers);
+    monacoState.markerListener!([resource]);
+  };
+
+  it('is dropped from a JavaScript model, and every other marker kept', () => {
+    publish('javascript', 'function (doc) {\n  emit(doc;\n}', [nameExpected, realError]);
+
+    expect(monacoState.markerSets).toEqual([
+      { resource, owner: 'javascript', markers: [realError] },
+    ]);
+  });
+
+  it('leaves the markers untouched when none of them is that one', () => {
+    publish('javascript', 'function (doc) {\n  emit(doc;\n}', [realError]);
+
+    expect(monacoState.markerSets).toEqual([]);
+  });
+
+  it('leaves models in other languages alone', () => {
+    publish('json', 'function (doc) {}', [nameExpected]);
+
+    expect(monacoState.markerSets).toEqual([]);
   });
 });
 

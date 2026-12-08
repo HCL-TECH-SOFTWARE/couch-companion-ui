@@ -61,6 +61,13 @@
  *                            a denylist loses silently, and one that goes red the moment the
  *                            registrations do not run.
  *
+ *   couch-function-not-      The component's own work rather than the registry's: ts.worker flags
+ *   flagged                  every `function (doc) { … }` "Identifier expected.", and the component
+ *                            drops that one marker while keeping the same error where it is real.
+ *
+ *   diff-editor-teardown-    Switching the diff off and removing it raise no uncaught error, which
+ *   clean                    they did while the models were disposed before the diff editor.
+ *
  * Verified red, not merely written: with `import '../monaco-registrations.js'` taken out of the
  * component, seven of these fail by name — both tokenisers, the worker, both codicon checks, the
  * suggest widget and folding.
@@ -81,6 +88,10 @@ interface Check {
 const checks: Check[] = [];
 let providerCalls = 0;
 const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
+
+/** Every uncaught error on the page; Monaco reports its own internal ones this way. */
+const uncaughtErrors: string[] = [];
+window.addEventListener('error', (event) => uncaughtErrors.push(String(event.message)));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -291,6 +302,29 @@ async function run(): Promise<void> {
     `editor.foldAll action registered: ${jsEditor.getAction('editor.foldAll') !== null}`
   );
 
+  // A map function with one real typo on line 2. ts.worker reports "Identifier expected." twice:
+  // at the `(` of `function (doc)`, which the component drops, and at `doc.)`, which it must keep.
+  // Waiting for the line-2 marker is what proves the worker answered, so a worker that never starts
+  // cannot pass this by reporting nothing at all.
+  const jsModel = jsEditor.getModel()!;
+  jsModel.setValue('function (doc) {\n  emit(doc.);\n}');
+  const jsMarkers = await until(() => {
+    const found = monaco.editor.getModelMarkers({ owner: 'javascript', resource: jsModel.uri });
+    return found.some((marker) => marker.startLineNumber === 2) ? found : undefined;
+  });
+  const describeMarkers = (markers: monaco.editor.IMarker[]) =>
+    markers.map((m) => `${m.code}@${m.startLineNumber}:${m.startColumn}`).join(', ');
+  add(
+    'couch-function-not-flagged',
+    jsMarkers !== undefined &&
+      jsMarkers.length === 1 &&
+      jsMarkers[0].code === '1003' &&
+      jsMarkers[0].startLineNumber === 2,
+    jsMarkers
+      ? `markers: ${describeMarkers(jsMarkers)} (want exactly 1003@2:12, nothing on line 1)`
+      : 'no marker for the line-2 typo within the poll budget — ts.worker may not be starting'
+  );
+
   /* ---- the diff editor ------------------------------------------------------------------- */
 
   const diff = await mount({
@@ -308,6 +342,33 @@ async function run(): Promise<void> {
     'diff-editor-renders',
     panes !== undefined,
     panes ? `${panes.length} panes inside .monaco-diff-editor` : 'fewer than two panes'
+  );
+
+  // Both ways a diff editor is torn down: "Show Diff" switched off, and the element leaving the
+  // page. Disposing its models first makes Monaco throw "TextModel got disposed before
+  // DiffEditorWidget model got reset", which surfaces asynchronously as an uncaught error.
+  const errorsBefore = uncaughtErrors.length;
+  diff.diffMode = false;
+  await diff.updateComplete;
+  diff.diffMode = true;
+  await diff.updateComplete;
+  diff.remove();
+  await sleep(200);
+  // Only Monaco's own disposal error fails this: an unrelated uncaught error, such as Chrome's
+  // benign "ResizeObserver loop completed", is listed in the detail but must not make CI flaky.
+  const teardownErrors = uncaughtErrors.slice(errorsBefore);
+  const disposalErrors = teardownErrors.filter((message) => message.includes('got disposed'));
+  add(
+    'diff-editor-teardown-clean',
+    disposalErrors.length === 0,
+    (disposalErrors.length === 0
+      ? 'no model-disposal error from switching the diff off or removing it'
+      : `uncaught: ${disposalErrors.join(' | ')}`) +
+      (teardownErrors.length > disposalErrors.length
+        ? ` (other uncaught errors meanwhile: ${teardownErrors
+            .filter((message) => !message.includes('got disposed'))
+            .join(' | ')})`
+        : '')
   );
 }
 
