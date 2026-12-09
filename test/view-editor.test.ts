@@ -157,6 +157,318 @@ describe('CcaViewEditor', () => {
     });
   });
 
+  // Shared by the two #103 blocks. Always hand the element a fresh clone, never the shared mock.
+  async function setDdoc(ddoc: any) {
+    // @ts-ignore
+    element.ddoc = ddoc;
+    // @ts-ignore
+    element.canWriteDb = true;
+    await element.updateComplete;
+  }
+
+  async function select(section: string, name: string) {
+    // @ts-ignore
+    element.selectFn(section, name);
+    await element.updateComplete;
+  }
+
+  async function rename(value: string) {
+    const input = element.shadowRoot!.querySelector('.ve-fn-name-input') as any;
+    input.value = value;
+    input.dispatchEvent(new Event('change'));
+    await element.updateComplete;
+    return input;
+  }
+
+  describe('Sections — current behaviour (#103)', () => {
+    const VIEW_STUB = { map: 'function(doc) {\n  emit(doc._id, null);\n}' };
+    const FILTER_STUB = 'function(doc, req) {\n  return true;\n}';
+    const UPDATE_STUB = "function(doc, req) {\n  // modify doc\n  return [doc, 'ok'];\n}";
+    const VALIDATE_STUB =
+      "function(newDoc, oldDoc, userCtx) {\n  // throw { forbidden: 'message' };\n}";
+
+    let toastSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(async () => {
+      toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
+    });
+
+    it('lists sections in table order and hides empty ones', async () => {
+      await setDdoc({
+        views: { v: { map: 'm' } },
+        filters: {},
+        lists: { l: 'L' },
+        shows: { s: 'S' },
+        updates: { u: 'U' },
+        validate_doc_update: 'V'
+      });
+      // @ts-ignore
+      expect(element.getSections().map((s: any) => [s.label, s.fns])).toEqual([
+        ['VIEWS', ['v']],
+        ['LISTS', ['l']],
+        ['SHOWS', ['s']],
+        ['UPDATES', ['u']],
+        ['VALIDATE', ['validate_doc_update']]
+      ]);
+    });
+
+    it('add menu offers View, Filter, Update, Validate', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      const items = Array.from(element.shadowRoot!.querySelectorAll('wa-dropdown-item')).map(
+        (i) => i.textContent!.trim()
+      );
+      expect(items).toEqual(['View', 'Filter', 'Update', 'Validate']);
+    });
+
+    it('adds views as new_view then new_view_1 with the map stub', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      // @ts-ignore
+      element.handleAddFunction('views');
+      // @ts-ignore
+      element.handleAddFunction('views');
+      await element.updateComplete;
+      // @ts-ignore
+      const views = element.ddoc.views;
+      expect(views.new_view).toEqual(VIEW_STUB);
+      expect(views.new_view_1).toEqual(VIEW_STUB);
+      // @ts-ignore
+      expect([element.selectedSection, element.selectedName]).toEqual(['views', 'new_view_1']);
+      // @ts-ignore
+      expect(element._dirty).toBe(true);
+    });
+
+    it('adds a filter and an update with their stubs and names', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      // @ts-ignore
+      element.handleAddFunction('filters');
+      // @ts-ignore
+      element.handleAddFunction('updates');
+      // @ts-ignore
+      const ddoc = element.ddoc;
+      expect(ddoc.filters.new_filter).toBe(FILTER_STUB);
+      expect(ddoc.updates.new_update).toBe(UPDATE_STUB);
+    });
+
+    it('refuses a second validate_doc_update', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      // @ts-ignore
+      const before = element.ddoc;
+      // @ts-ignore
+      element.handleAddFunction('validate');
+      expect(toastSpy).toHaveBeenCalledWith('validate_doc_update already exists', 'info');
+      // @ts-ignore
+      expect(element.ddoc).toBe(before);
+    });
+
+    it('adds validate_doc_update when absent', async () => {
+      const ddoc = structuredClone(mockDesignDoc) as any;
+      delete ddoc.validate_doc_update;
+      await setDdoc(ddoc);
+      // @ts-ignore
+      element.handleAddFunction('validate');
+      // @ts-ignore
+      expect(element.ddoc.validate_doc_update).toBe(VALIDATE_STUB);
+      // @ts-ignore
+      expect([element.selectedSection, element.selectedName]).toEqual([
+        'validate',
+        'validate_doc_update'
+      ]);
+    });
+
+    it('editing a filter writes the string entry', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      await select('filters', 'important');
+      // @ts-ignore
+      element.setFnSource('X');
+      // @ts-ignore
+      expect(element.ddoc.filters.important).toBe('X');
+    });
+
+    it('editing validate writes validate_doc_update', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      await select('validate', 'validate_doc_update');
+      // @ts-ignore
+      element.setFnSource('V2');
+      // @ts-ignore
+      expect(element.ddoc.validate_doc_update).toBe('V2');
+    });
+
+    it('editing a map keeps reduce', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      await select('views', 'by_type');
+      // @ts-ignore
+      element.activeTab = 'map';
+      await element.updateComplete;
+      // @ts-ignore
+      element.setFnSource('M');
+      // @ts-ignore
+      expect(element.ddoc.views.by_type).toEqual({ map: 'M', reduce: '_sum' });
+    });
+
+    it('delete removes the entry, drops an empty section and selects the first remaining', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      await select('filters', 'important');
+      // @ts-ignore
+      element.handleDeleteFunction();
+      // @ts-ignore
+      expect('filters' in element.ddoc).toBe(false);
+      // @ts-ignore
+      expect([element.selectedSection, element.selectedName]).toEqual(['views', 'all']);
+      expect(toastSpy).toHaveBeenCalledWith('Function deleted', 'info');
+    });
+
+    it('delete of validate removes validate_doc_update', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      await select('validate', 'validate_doc_update');
+      // @ts-ignore
+      element.handleDeleteFunction();
+      // @ts-ignore
+      expect('validate_doc_update' in element.ddoc).toBe(false);
+    });
+
+    it('delete of the last function clears the selection', async () => {
+      await setDdoc({ filters: { only: 'F' } });
+      await select('filters', 'only');
+      // @ts-ignore
+      element.handleDeleteFunction();
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.selectedSection).toBe('');
+      // @ts-ignore
+      expect(element.selectedName).toBe('');
+      expect(element.shadowRoot!.textContent).toContain('No functions yet');
+    });
+
+    it('rename keeps entry order and moves the code', async () => {
+      await setDdoc({ filters: { a: 'A', b: 'B', c: 'C' } });
+      await select('filters', 'b');
+      await rename('z');
+      // @ts-ignore
+      expect(Object.entries(element.ddoc.filters)).toEqual([
+        ['a', 'A'],
+        ['z', 'B'],
+        ['c', 'C']
+      ]);
+      // @ts-ignore
+      expect(element.selectedName).toBe('z');
+    });
+
+    it('rename of validate resets the input', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      await select('validate', 'validate_doc_update');
+      const input = await rename('other');
+      // @ts-ignore
+      expect(element.ddoc.validate_doc_update).toBe(mockDesignDoc.validate_doc_update);
+      expect(input.value).toBe('validate_doc_update');
+    });
+
+    it('rename to the same or a blank name is a no-op', async () => {
+      await setDdoc({ filters: { a: 'A' } });
+      await select('filters', 'a');
+      // @ts-ignore
+      const before = element.ddoc;
+      // @ts-ignore
+      const dirty = element._dirty;
+      await rename('a ');
+      await rename('  ');
+      // @ts-ignore
+      expect(element.ddoc).toBe(before);
+      // @ts-ignore
+      expect(element._dirty).toBe(dirty);
+      expect(toastSpy).not.toHaveBeenCalled();
+    });
+
+    it('save keeps unknown top-level keys', async () => {
+      const saveSpy = vi
+        .spyOn(getContext().designMgmt, 'saveDesignDoc')
+        .mockResolvedValue({ ok: true, id: '_design/test', rev: '2-x' });
+      // @ts-ignore
+      vi.spyOn(element, 'loadDesignDoc').mockResolvedValue(undefined);
+      await setDdoc({
+        ...structuredClone(mockDesignDoc),
+        nouveau: { i: { index: 'f' } },
+        options: { local_seq: true }
+      });
+      // @ts-ignore
+      await element.handleSave();
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      const body = saveSpy.mock.calls[0][3] as any;
+      expect(body.nouveau).toEqual({ i: { index: 'f' } });
+      expect(body.options).toEqual({ local_seq: true });
+    });
+  });
+
+  describe('Section bugs (#103)', () => {
+    const FILTER_STUB = 'function(doc, req) {\n  return true;\n}';
+
+    let toastSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(async () => {
+      toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
+    });
+
+    it("reduce-tab edit keeps the view's other keys", async () => {
+      await setDdoc({ views: { c: { map: 'm', reduce: 'function(){}', extra: 1 } } });
+      await select('views', 'c');
+      // @ts-ignore
+      element.activeTab = 'reduce';
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.activeTab).toBe('reduce');
+      // @ts-ignore
+      element.setFnSource('R');
+      // @ts-ignore
+      expect(element.ddoc.views.c).toEqual({ map: 'm', reduce: 'R', extra: 1 });
+    });
+
+    it('rename onto an existing name is refused', async () => {
+      await setDdoc({ filters: { a: 'A', b: 'B' } });
+      await select('filters', 'a');
+      const input = await rename('b');
+      // @ts-ignore
+      expect(element.ddoc.filters).toEqual({ a: 'A', b: 'B' });
+      // @ts-ignore
+      expect(element.selectedName).toBe('a');
+      expect(input.value).toBe('a');
+      expect(toastSpy).toHaveBeenCalledWith('A function named "b" already exists', 'error');
+    });
+
+    it('clicking an add-menu item adds to that item\'s section', async () => {
+      const ddoc = structuredClone(mockDesignDoc) as any;
+      delete ddoc.filters;
+      await setDdoc(ddoc);
+      const items = element.shadowRoot!.querySelectorAll('wa-dropdown-item');
+      expect(items[1].textContent).toContain('Filter');
+      (items[1] as HTMLElement).click();
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.ddoc.filters.new_filter).toBe(FILTER_STUB);
+      // @ts-ignore
+      expect([element.selectedSection, element.selectedName]).toEqual(['filters', 'new_filter']);
+    });
+
+    it('delete leaves the previous ddoc unchanged', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      // @ts-ignore
+      const before = element.ddoc.filters;
+      await select('filters', 'important');
+      // @ts-ignore
+      element.handleDeleteFunction();
+      expect(before).toHaveProperty('important');
+    });
+
+    it('reduce selector keeps other view keys', async () => {
+      await setDdoc({ views: { c: { map: 'm', reduce: '_sum', extra: 1 } } });
+      await select('views', 'c');
+      const sel = element.shadowRoot!.querySelector('wa-select[name="reduce"]') as any;
+      sel.value = '__none__';
+      sel.dispatchEvent(new Event('change'));
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.ddoc.views.c).toEqual({ map: 'm', extra: 1 });
+    });
+  });
+
   describe('Dirty State & Navigation Guard', () => {
     it('should track dirty state when content changes', async () => {
       // @ts-ignore
