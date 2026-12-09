@@ -20,6 +20,7 @@
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { NavItem } from '../types/plugin.js';
+import { CORE_NAV_ITEMS } from '../nav-items.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 
 /**
@@ -114,16 +115,7 @@ export class CcaNav extends LitElement {
     return matchesNavPath(path, this.currentPath);
   }
 
-  private placeholders: NavItem[] = [
-    { label: 'Setup', path: '/setup', icon: 'gears', order: 4 },
-    { label: 'Active Tasks', path: '/active-tasks/$all', icon: 'tasks', order: 5 },
-    {
-      label: 'Configuration',
-      path: '/configuration/$all',
-      icon: 'sliders',
-      order: 6
-    }
-  ];
+  private placeholders: readonly NavItem[] = CORE_NAV_ITEMS;
 
   /** `wa-tooltip`'s `for` target needs a stable, DOM-unique id per link. */
   private navId(path: string): string {
