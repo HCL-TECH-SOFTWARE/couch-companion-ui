@@ -136,6 +136,46 @@ through `_node/_local/_config`, both single-node concerns. The cluster script
 configures CORS for `:5173` on all three nodes by name, which is what SPA mode
 needs; JWT sign-in against the cluster is not set up.
 
+### Nouveau (full-text search)
+
+The devcontainer's CouchDB has Nouveau switched off, which is what most
+servers look like. To work on Nouveau indexes against a server that has it on,
+use the opt-in overlay: it swaps in `couchdb:3.5.3`, enables `[nouveau]`
+through `.devcontainer/nouveau.ini`, and adds a `couchdb:3.5.3-nouveau`
+container. It is its own compose project (`ccui-nouveau`) with its own data
+volume, so your devcontainer containers and data stay untouched.
+
+It publishes `:5984` as well, so **stop the devcontainer CouchDB first**:
+
+```
+docker stop couch-companion-ui-public_devcontainer-couchdb-1
+docker compose -p ccui-nouveau -f .devcontainer/docker-compose.yml -f .devcontainer/docker-compose.nouveau.yml up -d couchdb nouveau
+```
+
+It is ready when this returns a `tokens` array:
+
+```
+curl -s -u admin:password -X POST http://localhost:5984/_nouveau_analyze -H 'Content-Type: application/json' -d '{"analyzer":"standard","text":"probe"}'
+```
+
+The stack starts empty, so run `scripts/seed-dev.sh` against it if you want
+the `demo` user. To switch it off and return to the normal stack:
+
+```
+docker compose -p ccui-nouveau -f .devcontainer/docker-compose.yml -f .devcontainer/docker-compose.nouveau.yml stop
+docker start couch-companion-ui-public_devcontainer-couchdb-1
+```
+
+Replace `stop` with `down` to remove the containers; the data volume is kept
+(`down -v` deletes it too). To see how the app behaves when the search server
+is gone, stop just that container (and later `start` it again):
+
+```
+docker compose -p ccui-nouveau -f .devcontainer/docker-compose.yml -f .devcontainer/docker-compose.nouveau.yml stop nouveau
+```
+
+The Nouveau E2E suite skips unless this stack is running.
+
 ## The gate
 
 One command decides whether a patch is mergeable:

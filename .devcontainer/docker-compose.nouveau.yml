@@ -1,0 +1,40 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Opt-in overlay: adds a Nouveau (full-text search) server to the dev CouchDB.
+# Never referenced by devcontainer.json. Use it as its own compose project:
+#
+#   docker compose -p ccui-nouveau \
+#     -f .devcontainer/docker-compose.yml \
+#     -f .devcontainer/docker-compose.nouveau.yml up -d couchdb nouveau
+#
+# It publishes :5984 too, so stop the devcontainer CouchDB first.
+
+services:
+  couchdb:
+    image: couchdb:3.5.3
+    volumes:
+      # 00- keeps this ahead of the image's docker.ini, which must stay last in
+      # the chain because CouchDB writes runtime config changes there.
+      # Not mounted :ro: the image entrypoint chmods/chowns everything under
+      # /opt/couchdb/etc, and a read-only file makes it exit and restart-loop.
+      - ./nouveau.ini:/opt/couchdb/etc/local.d/00-nouveau.ini
+
+  nouveau:
+    image: couchdb:3.5.3-nouveau
+    networks:
+      - ccui-net
