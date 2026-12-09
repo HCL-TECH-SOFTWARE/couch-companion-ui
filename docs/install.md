@@ -624,13 +624,13 @@ A working drop-in prints `<title>Couch Companion</title>`. If it prints `<title>
 Fauxton</title>`, the files did not land where you think they did — and the same command is how you
 confirm a rollback worked.
 
-Then open it in a browser and log in with a server admin. You should get the full nav — Home,
-Topology, Databases, Setup, Active Tasks, Configuration, Design Docs, Version Control,
-Replication, Identity Providers, Users, Banners — and the network tab should show **no request to
-any other origin at all**. (There is no separate "Servers" entry: the server dashboard became
-the Home page itself, D2/D3's single-server model having nothing left for a dedicated servers
-screen to enumerate.) Nothing is fetched from a CDN; an off-origin request means something is
-wrong.
+Then open it in a browser and log in with a server admin. You should get the full nav (unless a
+`nav-config.json` changes it) — Home, Topology, Databases, Setup, Active Tasks, Configuration,
+Design Docs, Version Control, Replication, Identity Providers, Users, Banners — and the network
+tab should show **no request to any other origin at all**. (There is no separate "Servers" entry:
+the server dashboard became the Home page itself, D2/D3's single-server model having nothing left
+for a dedicated servers screen to enumerate.) Nothing is fetched from a CDN; an off-origin request
+means something is wrong.
 
 Two errors during boot are expected and are not a broken install: `GET /_idp` answers **401** and
 `GET /idp/config` answers **404** on a stock CouchDB. That is the IdP discovery chain finding no
@@ -652,3 +652,10 @@ the browser's own console, on the app's origin:
 `{"ok":true}`, you are looking at the `same_site` trap described above. Read the actual
 `Set-Cookie` header CouchDB emits — it has to carry **both** `SameSite=None` and `Secure`, and a
 TLS-terminating proxy will strip the second one from you.
+
+## Customizing the navigation menu
+
+Every install ships a `nav-config.json` next to `index.html`. Edit it to rename, reorder or hide
+menu items for your deployment, then reload the browser: no rebuild and no CouchDB restart.
+[Customizing the navigation menu](customizing-navigation.md) has the format, where the file lives
+in each install mode, and how to keep your copy across upgrades, which overwrite it.

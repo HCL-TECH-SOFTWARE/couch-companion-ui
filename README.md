@@ -97,6 +97,8 @@ Two supported deployments, both from the same `dist/`:
 
 [docs/install.md](docs/install.md) has the actual steps for each case, the CouchDB config snippets,
 and the Fauxton rollback; `scripts/package.sh` builds the drop-in tarball.
+[docs/customizing-navigation.md](docs/customizing-navigation.md) shows how to rename, reorder or
+hide menu items for your deployment with one `nav-config.json` file, without rebuilding.
 
 Once it is running, [docs/walkthrough/](docs/walkthrough/README.md) tours every screen — written
 for an administrator new to CouchDB, so it explains revisions, views, replication and the security
