@@ -158,8 +158,19 @@ It is ready when this returns a `tokens` array:
 curl -s -u admin:password -X POST http://localhost:5984/_nouveau_analyze -H 'Content-Type: application/json' -d '{"analyzer":"standard","text":"probe"}'
 ```
 
-The stack starts empty, so run `scripts/seed-dev.sh` against it if you want
-the `demo` user. To switch it off and return to the normal stack:
+The stack starts empty. To try the editor as a non-admin, create the `demo`
+user (password `password`) and a database it administers:
+
+```
+curl -s -u admin:password -X PUT http://localhost:5984/_users/org.couchdb.user:demo -H 'Content-Type: application/json' -d '{"name":"demo","password":"password","roles":[],"type":"user"}'
+curl -s -u admin:password -X PUT http://localhost:5984/nouveau_demo
+curl -s -u admin:password -X PUT http://localhost:5984/nouveau_demo/_security -H 'Content-Type: application/json' -d '{"admins":{"names":["demo"],"roles":[]},"members":{"names":[],"roles":[]}}'
+```
+
+`scripts/seed-dev.sh` doesn't work here: it waits for Keycloak, which this
+stack doesn't start.
+
+To switch the Nouveau stack off and return to the normal stack:
 
 ```
 docker compose -p ccui-nouveau -f .devcontainer/docker-compose.yml -f .devcontainer/docker-compose.nouveau.yml stop

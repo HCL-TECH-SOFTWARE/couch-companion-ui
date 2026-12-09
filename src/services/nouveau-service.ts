@@ -93,6 +93,13 @@ export class NouveauService {
    * Non-admin refinement for a saved ddoc that already has a Nouveau index: the index's own
    * `_nouveau_info` answers where the admin-only probe cannot. Never reads or writes the cache,
    * since one 404 is weaker evidence than the admin config read.
+   *
+   * Only a 404 with reason `missing` means `disabled`: that is CouchDB's answer when
+   * `[nouveau] enable` is off. Every other 404 is `unknown`, because an enabled server also
+   * answers 404, e.g. "Index does not exist" for an index saved moments ago that the Nouveau
+   * server hasn't opened yet (200 a few seconds later), or "<name> not found." for a name the
+   * ddoc doesn't hold. Calling those `disabled` would tell a user Nouveau is off right after
+   * they saved a working index.
    */
   async confirmWithIndex(db: string, ddocId: string, index: string): Promise<NouveauState> {
     try {
@@ -102,7 +109,10 @@ export class NouveauService {
       );
       return "available";
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) return "disabled";
+      if (err instanceof ApiError && err.status === 404) {
+        const reason = (err.body as { reason?: unknown } | null)?.reason;
+        if (reason === "missing") return "disabled";
+      }
       log.debug?.("nouveau index info not confirmed", err as Error);
       return stateForError(err);
     }

@@ -30,8 +30,9 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApiClient } from '../../src/services/api-client.js';
+import { ApiError } from '../../src/services/api-error.js';
 import { dbPath, docPath } from '../../src/services/db-mgmt-service.js';
-import { NouveauService } from '../../src/services/nouveau-service.js';
+import { NouveauService, type NouveauState } from '../../src/services/nouveau-service.js';
 
 import { loadCouchEnv, missingCouchVar, type E2eCouchEnv } from './helpers/env.js';
 import { fetchAdminJwt } from './helpers/keycloak-auth.js';
@@ -106,12 +107,19 @@ describe.skipIf(skipReason !== null)('Nouveau E2E (real Nouveau-enabled CouchDB)
   const api = gateApi!;
   let dbName!: string;
   const ids: Record<string, string> = {};
+  /** `confirmWithIndex` taken straight after the ddoc PUT, before any query (#101 B1). */
+  let confirmedAfterSave!: NouveauState;
 
   beforeAll(async () => {
     dbName = `e2e-nouveau-${newRunId()}`;
     assertNotProtectedDb(dbName);
     await api.request('PUT', dbPath(dbName));
     await api.request('PUT', docPath(dbName, DDOC_ID), { nouveau: NOUVEAU_BLOCK });
+    confirmedAfterSave = await new NouveauService(api, () => true).confirmWithIndex(
+      dbName,
+      DDOC_ID,
+      'by_title',
+    );
     for (const [key, title] of [
       ['pie', 'Apple pie'],
       ['crumble', 'Apple crumble'],
@@ -129,6 +137,12 @@ describe.skipIf(skipReason !== null)('Nouveau E2E (real Nouveau-enabled CouchDB)
       console.warn(`[e2e] could not drop database "${dbName}" (tolerated):`, (err as Error).message);
     }
   }, 120_000);
+
+  it('confirmWithIndex right after saving the index does not read as disabled', () => {
+    // The just-saved index answers 404 "Index does not exist" until the Nouveau server opens it;
+    // only `not_found`/`missing` means Nouveau is switched off.
+    expect(confirmedAfterSave).not.toBe('disabled');
+  });
 
   it('the design doc round-trips its nouveau block', async () => {
     const ddoc = await api.request<{ nouveau?: unknown }>('GET', docPath(dbName, DDOC_ID));
@@ -156,10 +170,22 @@ describe.skipIf(skipReason !== null)('Nouveau E2E (real Nouveau-enabled CouchDB)
   });
 
   it('_nouveau_info reports the index', async () => {
-    const info = await api.request<{ search_index?: { num_docs?: number } }>(
-      'GET',
-      `${docPath(dbName, DDOC_ID)}/_nouveau_info/by_title`,
-    );
-    expect(info.search_index?.num_docs).toBe(3);
+    let numDocs: number | undefined;
+    // Bounded retry, so this doesn't depend on the query test above having run: until the Nouveau
+    // server opens the index, info answers 404 "Index does not exist", and num_docs lags the build.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        const info = await api.request<{ search_index?: { num_docs?: number } }>(
+          'GET',
+          `${docPath(dbName, DDOC_ID)}/_nouveau_info/by_title`,
+        );
+        numDocs = info.search_index?.num_docs;
+        if (numDocs === 3) break;
+      } catch (err) {
+        if (!(err instanceof ApiError && err.status === 404)) throw err;
+      }
+      await sleep(500);
+    }
+    expect(numDocs).toBe(3);
   });
 });

@@ -32,7 +32,7 @@ class WaStub extends LitElement {
     return this;
   }
 }
-for (const tag of ['wa-button', 'wa-icon', 'wa-input', 'wa-select', 'wa-option', 'wa-callout']) {
+for (const tag of ['wa-button', 'wa-icon', 'wa-input', 'wa-select', 'wa-option']) {
   if (!customElements.get(tag)) customElements.define(tag, class extends WaStub {});
 }
 
@@ -107,19 +107,69 @@ describe('cca-nouveau-settings', () => {
     expect(events[1]).toEqual({ field_analyzers: { a: 'german', b: 'french' } });
   });
 
-  it('an empty or duplicate field name marks the row invalid and emits nothing', async () => {
+  it('a duplicate field name marks both rows, shows the message and emits nothing until resolved', async () => {
     const { el, events } = await mount({ index: 'x', field_analyzers: { a: 'german', b: 'english' } });
+    const message = () => q(el, 'duplicate-fields');
+    expect(message()).toBeNull();
     await pick(el, q(qa(el, 'field-row')[1], 'field-name')!, 'a');
     expect(events).toEqual([]);
     expect(qa(el, 'field-row')[0].hasAttribute('data-invalid')).toBe(true);
     expect(qa(el, 'field-row')[1].hasAttribute('data-invalid')).toBe(true);
-    await pick(el, q(qa(el, 'field-row')[1], 'field-name')!, '  ');
+    expect(message()?.textContent?.trim()).toBe(
+      "Two rows share a field name. Field-analyzer changes aren't applied until you rename or remove one.",
+    );
+    // Any other edit stays unapplied while the duplicate exists.
+    await pick(el, q(qa(el, 'field-row')[0], 'field-analyzer')!, 'french');
     expect(events).toEqual([]);
-    expect(qa(el, 'field-row')[1].hasAttribute('data-invalid')).toBe(true);
-    expect(qa(el, 'field-row')[0].hasAttribute('data-invalid')).toBe(false);
+    expect(message()).not.toBeNull();
     await pick(el, q(qa(el, 'field-row')[1], 'field-name')!, 'c');
-    expect(events).toEqual([{ field_analyzers: { a: 'german', c: 'english' } }]);
+    expect(events).toEqual([{ field_analyzers: { a: 'french', c: 'english' } }]);
     expect(qa(el, 'field-row').some((r) => r.hasAttribute('data-invalid'))).toBe(false);
+    expect(message()).toBeNull();
+  });
+
+  it('a blank-name row is a draft: no outline, left out of the map, and other edits still emit', async () => {
+    const { el, events } = await mount({ index: 'x', field_analyzers: { a: 'german', b: 'english' } });
+    q(el, 'add-field')!.click();
+    await el.updateComplete;
+    const rows = () => qa(el, 'field-row');
+    expect(rows()).toHaveLength(3);
+    expect(events).toEqual([]);
+
+    await pick(el, q(rows()[0], 'field-analyzer')!, 'french');
+    expect(events).toEqual([{ field_analyzers: { a: 'french', b: 'english' } }]);
+    expect(rows()[2].hasAttribute('data-invalid')).toBe(false);
+    expect(q(el, 'duplicate-fields')).toBeNull();
+
+    // Editing only the draft changes nothing that is applied, so nothing is emitted.
+    await pick(el, q(rows()[2], 'field-analyzer')!, 'thai');
+    expect(events).toHaveLength(1);
+
+    // Blanking a stored name turns that row into a draft too.
+    await pick(el, q(rows()[1], 'field-name')!, '  ');
+    expect(events[1]).toEqual({ field_analyzers: { a: 'french' } });
+    expect(rows()[1].hasAttribute('data-invalid')).toBe(false);
+
+    // Removing the last named row removes the key, drafts or not.
+    q(rows()[0], 'remove-field')!.click();
+    await el.updateComplete;
+    expect(events[2]).toEqual({ field_analyzers: null });
+    expect(rows()).toHaveLength(2);
+
+    await pick(el, q(rows()[1], 'field-name')!, 'c');
+    expect(events[3]).toEqual({ field_analyzers: { c: 'thai' } });
+  });
+
+  it('a field named __proto__ survives an edit to another row', async () => {
+    const { el, events } = await mount({
+      index: 'x',
+      field_analyzers: JSON.parse('{"__proto__":"german","b":"english"}'),
+    });
+    expect(q(qa(el, 'field-row')[0], 'field-name')!.value).toBe('__proto__');
+    await pick(el, q(qa(el, 'field-row')[1], 'field-analyzer')!, 'french');
+    const map = events[0].field_analyzers!;
+    expect(Object.hasOwn(map, '__proto__')).toBe(true);
+    expect(JSON.stringify(map)).toBe('{"__proto__":"german","b":"french"}');
   });
 
   it('removing the last row emits field_analyzers: null', async () => {
@@ -130,7 +180,7 @@ describe('cca-nouveau-settings', () => {
     expect(qa(el, 'field-row')).toHaveLength(0);
   });
 
-  it('offers "(not set: legacy 9)" only when lucene_version is missing', async () => {
+  it('offers "(not set: legacy 9)" when lucene_version is missing; without a saved entry, not when it is set', async () => {
     const missing = await mount({ index: 'x' });
     const select = q(missing.el, 'lucene-version')!;
     expect(optionValues(select)).toEqual(['', '9', '10']);
@@ -140,6 +190,21 @@ describe('cca-nouveau-settings', () => {
     expect(optionValues(q(set.el, 'lucene-version')!)).toEqual(['9', '10']);
     await pick(set.el, q(set.el, 'lucene-version')!, '10');
     expect(set.events).toEqual([{ lucene_version: 10 }]);
+  });
+
+  it('offers "(not set: legacy 9)" while the saved entry lacks lucene_version, and picking it emits null', async () => {
+    const { el, events } = await mount({ index: 'x' }, { savedEntry: { index: 'x' } });
+    await pick(el, q(el, 'lucene-version')!, '10');
+    expect(events).toEqual([{ lucene_version: 10 }]);
+    el.entry = { index: 'x', lucene_version: 10 }; // the host's echo
+    await el.updateComplete;
+    expect(optionValues(q(el, 'lucene-version')!)).toEqual(['', '9', '10']);
+    await pick(el, q(el, 'lucene-version')!, '');
+    expect(events[1]).toEqual({ lucene_version: null });
+
+    document.body.innerHTML = '';
+    const modern = await mount({ index: 'x', lucene_version: 10 }, { savedEntry: { index: 'x', lucene_version: 10 } });
+    expect(optionValues(q(modern.el, 'lucene-version')!)).toEqual(['9', '10']);
   });
 
   it('shows the legacy hint for a missing version or 9, not for 10', async () => {
@@ -177,18 +242,30 @@ describe('cca-nouveau-settings', () => {
     }
   });
 
-  it('switching entryName re-seeds rows and clears invalid state, even when both maps are empty', async () => {
+  it('switching entryName re-seeds rows, even when both maps are empty, and clears a duplicate', async () => {
     const { el } = await mount({ index: 'a' });
     el.entryName = 'a';
     await el.updateComplete;
     q(el, 'add-field')!.click();
     await el.updateComplete;
-    await pick(el, q(qa(el, 'field-row')[0], 'field-name')!, '');
-    expect(qa(el, 'field-row')[0].hasAttribute('data-invalid')).toBe(true);
+    expect(qa(el, 'field-row')).toHaveLength(1);
     el.entry = { index: 'b' };
     el.entryName = 'b';
     await el.updateComplete;
     expect(qa(el, 'field-row')).toHaveLength(0);
+
+    q(el, 'add-field')!.click();
+    q(el, 'add-field')!.click();
+    await el.updateComplete;
+    await pick(el, q(qa(el, 'field-row')[0], 'field-name')!, 'x');
+    await pick(el, q(qa(el, 'field-row')[1], 'field-name')!, 'x');
+    expect(qa(el, 'field-row')[1].hasAttribute('data-invalid')).toBe(true);
+    expect(q(el, 'duplicate-fields')).not.toBeNull();
+    el.entry = { index: 'c' };
+    el.entryName = 'c';
+    await el.updateComplete;
+    expect(qa(el, 'field-row')).toHaveLength(0);
+    expect(q(el, 'duplicate-fields')).toBeNull();
     q(el, 'add-field')!.click();
     await el.updateComplete;
     expect(qa(el, 'field-row')[0].hasAttribute('data-invalid')).toBe(false);
@@ -207,17 +284,24 @@ describe('cca-nouveau-settings', () => {
     expect(qa(el, 'field-row')).toHaveLength(2);
   });
 
-  it('gives every control an accessible name', async () => {
+  it("names every control through WA's label attribute, and the remove button through its icon", async () => {
+    // WA 3 names its inner combobox/input from the `label` slot only; a host aria-label is not
+    // forwarded, and an icon-only button is named by the icon's own label.
     const { el } = await mount({ index: 'x', field_analyzers: { title: 'german' } });
     q(el, 'add-field')!.click();
     await el.updateComplete;
-    const label = (c: Element) => c.getAttribute('aria-label');
+    const label = (c: Element) => c.getAttribute('label');
     expect(label(q(el, 'default-analyzer')!)).toBe('Default analyzer');
     expect(label(q(el, 'lucene-version')!)).toBe('Lucene version');
     const rows = qa(el, 'field-row');
     expect(label(q(rows[0], 'field-name')!)).toBe('Field name');
     expect(label(q(rows[0], 'field-analyzer')!)).toBe('Analyzer for title');
+    expect(label(q(rows[1], 'field-name')!)).toBe('Field name');
     expect(label(q(rows[1], 'field-analyzer')!)).toBe('Analyzer');
+    const removeIcon = (row: Element) => q(row, 'remove-field')!.querySelector('wa-icon')!;
+    expect(label(removeIcon(rows[0]))).toBe('Remove field analyzer for title');
+    expect(label(removeIcon(rows[1]))).toBe('Remove field analyzer');
+    expect(root(el).querySelectorAll('[aria-label]')).toHaveLength(0);
   });
 
   it('no rebuild warning without savedEntry', async () => {

@@ -236,9 +236,21 @@ describe('NouveauService', () => {
       expect(urls[0]?.endsWith('/testdb/_design/search/_nouveau_info/by_title')).toBe(true);
     });
 
-    it('404 → disabled', async () => {
+    it('404 not_found/missing (Nouveau switched off) → disabled', async () => {
       routes = { _nouveau_info: 'infoDisabled' };
       expect(await confirm()).toBe('disabled');
+    });
+
+    it('404 "Index does not exist" (just saved, not yet opened by Nouveau) → unknown', async () => {
+      routes = { _nouveau_info: 'infoIndexNotOpen' };
+      expect(await confirm()).toBe('unknown');
+    });
+
+    it('404 "<name> not found." (index not in the ddoc) → unknown', async () => {
+      routes = {
+        _nouveau_info: () => jsonResponse({ error: 'not_found', reason: 'by_title not found.' }, 404),
+      };
+      expect(await confirm()).toBe('unknown');
     });
 
     it('503 → unreachable', async () => {

@@ -23,7 +23,8 @@
  * 2026-12-09 against `couchdb:3.5.3` + `couchdb:3.5.3-nouveau` started with
  * `.devcontainer/docker-compose.nouveau.yml`; "recorded on 3.5.2 Nouveau-off"
  * entries come from tasks/101-nouveau-notes.md. Bodies are trimmed to the
- * fields that matter; `error` / `reason` are exact.
+ * fields that matter; `error` / `reason` are exact, except where a comment says
+ * the body is inferred.
  */
 
 export type NouveauFixtureKey =
@@ -37,6 +38,7 @@ export type NouveauFixtureKey =
   | 'infoOk'
   | 'infoUnreachable'
   | 'infoDisabled'
+  | 'infoIndexNotOpen'
   | 'queryOk'
   | 'saveBrokenIndex';
 
@@ -57,8 +59,9 @@ export const NOUVEAU_FIXTURES: Record<
     body: { url: 'http://127.0.0.1:5987' },
   },
 
-  // GET /_node/_local/_config/nouveau as a non-admin, recorded on 3.5.2
-  // Nouveau-off, tasks/101-nouveau-notes.md.
+  // GET /_node/_local/_config/nouveau as a non-admin. Only the 401 status is
+  // recorded (3.5.2 Nouveau-off, tasks/101-nouveau-notes.md); the body is
+  // inferred, not captured: CouchDB's usual server-admin refusal.
   configNonAdmin: {
     status: 401,
     body: { error: 'unauthorized', reason: 'You are not a server admin.' },
@@ -78,8 +81,9 @@ export const NOUVEAU_FIXTURES: Record<
     body: { error: 'not_found', reason: 'missing' },
   },
 
-  // POST /_nouveau_analyze as a non-admin, recorded on 3.5.2 Nouveau-off,
-  // tasks/101-nouveau-notes.md.
+  // POST /_nouveau_analyze as a non-admin. The 401 status and the reason text
+  // are recorded (3.5.2 Nouveau-off, tasks/101-nouveau-notes.md); the `error`
+  // key is inferred, not captured.
   analyzeNonAdmin: {
     status: 401,
     body: { error: 'unauthorized', reason: 'You are not a server admin.' },
@@ -125,11 +129,21 @@ export const NOUVEAU_FIXTURES: Record<
     },
   },
 
-  // GET /{db}/_design/x/_nouveau_info/y (missing ddoc), recorded on 3.5.2
-  // Nouveau-off, tasks/101-nouveau-notes.md.
+  // GET /{db}/{ddoc}/_nouveau_info/{index} with `[nouveau] enable = false`,
+  // verified on 3.5.3 with enable=false. Caveat: a missing ddoc with Nouveau ON
+  // answers the same 404 `not_found`/`missing` on 3.5.3. Accepted residual
+  // risk: confirmWithIndex only runs on the just-loaded saved ddoc.
   infoDisabled: {
     status: 404,
     body: { error: 'not_found', reason: 'missing' },
+  },
+
+  // GET /{db}/{ddoc}/_nouveau_info/{index}, captured on 3.5.3: a just-saved
+  // index before the Nouveau server opens it. It answers 200 a few seconds
+  // later.
+  infoIndexNotOpen: {
+    status: 404,
+    body: { error: 'not_found', reason: 'Index does not exist' },
   },
 
   // POST /{db}/_design/search/_nouveau/by_title {"q":"default:hello"},

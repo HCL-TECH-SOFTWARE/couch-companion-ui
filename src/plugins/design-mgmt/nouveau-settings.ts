@@ -115,6 +115,18 @@ export class CcaNouveauSettings extends CcaElement {
       color: var(--wa-color-warning-on-quiet);
       font-size: var(--wa-font-size-s);
     }
+    /* WA names its inner control only from its label, so every control gets a label attribute.
+     * The grid already shows a visible label, so WA's is hidden visually but kept for screen
+     * readers (not display:none, which would drop the name). */
+    wa-select::part(form-control-label),
+    wa-input::part(form-control-label) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   `;
 
   @property({ attribute: false }) entry?: NouveauIndexEntry;
@@ -124,7 +136,6 @@ export class CcaNouveauSettings extends CcaElement {
   @property({ type: Boolean }) readOnly = false;
 
   @state() private _rows: FieldRow[] = [];
-  @state() private _showInvalid = false;
 
   private _nextRowId = 0;
   private _seeded = false;
@@ -138,7 +149,6 @@ export class CcaNouveauSettings extends CcaElement {
     if (this._seeded && !changed.has('entryName') && key === this._rowsKey) return;
     this._seeded = true;
     this._rowsKey = key;
-    this._showInvalid = false;
     this._rows = Object.entries(this.entry?.field_analyzers ?? {}).map(([name, analyzer]) => ({
       id: this._nextRowId++,
       name,
@@ -154,23 +164,29 @@ export class CcaNouveauSettings extends CcaElement {
     }));
   }
 
-  private _isInvalid(row: FieldRow, rows = this._rows): boolean {
+  /** A row whose name another row also has. A blank name is a draft, never a duplicate. */
+  private _isDuplicate(row: FieldRow, rows = this._rows): boolean {
     const name = row.name.trim();
-    return name === '' || rows.some((r) => r !== row && r.name.trim() === name);
+    return name !== '' && rows.some((r) => r !== row && r.name.trim() === name);
   }
 
-  /** Commit the rows: emit the whole map when every row is valid, otherwise flag the bad rows. */
+  /**
+   * Commit the rows and emit the map they stand for. A blank-name row is a draft: it is left out
+   * and the rest still applies. A duplicate name is ambiguous, so nothing is emitted until it is
+   * resolved (the rows are outlined and a message says so). An unchanged map isn't re-emitted,
+   * so editing only a draft doesn't mark the editor dirty.
+   */
   private _commitRows(rows: FieldRow[]): void {
     this._rows = rows;
-    if (rows.some((r) => this._isInvalid(r, rows))) {
-      this._showInvalid = true;
-      return;
-    }
-    this._showInvalid = false;
-    const map: Record<string, string> = {};
-    for (const r of rows) map[r.name.trim()] = r.analyzer;
-    this._rowsKey = mapKey(map);
-    this._emit({ field_analyzers: rows.length === 0 ? null : map });
+    if (rows.some((r) => this._isDuplicate(r, rows))) return;
+    // fromEntries, not assignment: a field named `__proto__` must stay an ordinary key.
+    const map: Record<string, string> = Object.fromEntries(
+      rows.filter((r) => r.name.trim() !== '').map((r) => [r.name.trim(), r.analyzer]),
+    );
+    const key = mapKey(map);
+    if (key === this._rowsKey) return;
+    this._rowsKey = key;
+    this._emit({ field_analyzers: Object.keys(map).length === 0 ? null : map });
   }
 
   private _valueOf(e: Event): string {
@@ -188,7 +204,7 @@ export class CcaNouveauSettings extends CcaElement {
     return html`
       <wa-select
         data-role="default-analyzer"
-        aria-label="Default analyzer"
+        label="Default analyzer"
         size="s"
         .value=${current ?? ''}
         ?disabled=${this.readOnly}
@@ -204,24 +220,24 @@ export class CcaNouveauSettings extends CcaElement {
   }
 
   private _renderFieldRow(row: FieldRow) {
-    const invalid = this._showInvalid && this._isInvalid(row);
+    const name = row.name.trim();
     return html`
-      <div class="row" data-role="field-row" ?data-invalid=${invalid}>
+      <div class="row" data-role="field-row" ?data-invalid=${this._isDuplicate(row)}>
         <wa-input
           data-role="field-name"
-          aria-label="Field name"
+          label="Field name"
           size="s"
           placeholder="field name"
           .value=${row.name}
           ?disabled=${this.readOnly}
           @change=${(e: Event) => {
-            const name = this._valueOf(e);
-            this._commitRows(this._rows.map((r) => (r === row ? { ...r, name } : r)));
+            const value = this._valueOf(e);
+            this._commitRows(this._rows.map((r) => (r === row ? { ...r, name: value } : r)));
           }}
         ></wa-input>
         <wa-select
           data-role="field-analyzer"
-          aria-label=${row.name.trim() === '' ? 'Analyzer' : `Analyzer for ${row.name.trim()}`}
+          label=${name === '' ? 'Analyzer' : `Analyzer for ${name}`}
           size="s"
           .value=${row.analyzer}
           ?disabled=${this.readOnly}
@@ -232,18 +248,24 @@ export class CcaNouveauSettings extends CcaElement {
         >
           ${this._analyzerOptions(row.analyzer)}
         </wa-select>
-        ${this.readOnly
-          ? nothing
-          : html`<wa-button
-              data-role="remove-field"
-              size="s"
-              appearance="plain"
-              aria-label="Remove field analyzer"
-              @click=${() => this._commitRows(this._rows.filter((r) => r !== row))}
-              ><wa-icon name="xmark"></wa-icon
-            ></wa-button>`}
+        ${this._renderRemoveField(row, name)}
       </div>
     `;
+  }
+
+  /** Icon-only, so the icon's label names the button. */
+  private _renderRemoveField(row: FieldRow, name: string) {
+    if (this.readOnly) return nothing;
+    return html`<wa-button
+      data-role="remove-field"
+      size="s"
+      appearance="plain"
+      @click=${() => this._commitRows(this._rows.filter((r) => r !== row))}
+      ><wa-icon
+        name="xmark"
+        label=${name === '' ? 'Remove field analyzer' : `Remove field analyzer for ${name}`}
+      ></wa-icon
+    ></wa-button>`;
   }
 
   private _renderAddField() {
@@ -257,9 +279,15 @@ export class CcaNouveauSettings extends CcaElement {
   }
 
   private _renderFieldAnalyzers() {
+    const duplicate = this._rows.some((r) => this._isDuplicate(r));
     return html`
       <div class="stack">
         ${repeat(this._rows, (r) => r.id, (r) => this._renderFieldRow(r))}
+        ${duplicate
+          ? html`<p class="warning" data-role="duplicate-fields">
+              Two rows share a field name. Field-analyzer changes aren't applied until you rename or remove one.
+            </p>`
+          : nothing}
         ${this._renderAddField()}
       </div>
     `;
@@ -271,21 +299,22 @@ export class CcaNouveauSettings extends CcaElement {
     const saved = this.savedEntry;
     const rebuild = saved !== undefined && effective !== (saved.lucene_version ?? LEGACY_LUCENE);
     const unlisted = current !== undefined && !(LUCENE_VERSIONS as readonly number[]).includes(current);
+    // Unset stays on offer while the saved entry lacks the key, so undoing a pick restores it.
+    const offerUnset = current === undefined || (saved !== undefined && saved.lucene_version === undefined);
     return html`
       <div class="stack">
         <wa-select
           data-role="lucene-version"
-          aria-label="Lucene version"
+          label="Lucene version"
           size="s"
           .value=${current === undefined ? '' : String(current)}
           ?disabled=${this.readOnly}
           @change=${(e: Event) => {
             const v = this._valueOf(e);
-            if (v === '') return;
-            this._emit({ lucene_version: Number(v) as 9 | 10 });
+            this._emit({ lucene_version: v === '' ? null : (Number(v) as 9 | 10) });
           }}
         >
-          ${current === undefined ? html`<wa-option value="">(not set: legacy 9)</wa-option>` : nothing}
+          ${offerUnset ? html`<wa-option value="">(not set: legacy 9)</wa-option>` : nothing}
           ${unlisted ? html`<wa-option value=${String(current)}>${String(current)}</wa-option>` : nothing}
           ${LUCENE_VERSIONS.map((v) => html`<wa-option value=${String(v)}>${String(v)}</wa-option>`)}
         </wa-select>

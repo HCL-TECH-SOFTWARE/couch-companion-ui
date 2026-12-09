@@ -35,7 +35,9 @@ import '../src/components/cca-header.js';
 import type { CcaHeader } from '../src/components/cca-header.js';
 import { GitHttpError } from '../src/services/git/git-http.js';
 import { NOUVEAU_INDEX_STUB } from '../src/plugins/design-mgmt/ddoc-sections.js';
-import type { NouveauState } from '../src/services/nouveau-service.js';
+import { resetNouveauCache, type NouveauState } from '../src/services/nouveau-service.js';
+import { NOUVEAU_FIXTURES } from './fixtures/nouveau-responses.js';
+import { jsonResponse, routedFetch } from './helpers/response.js';
 
 // ---------------------------------------------------------------------------
 // Stub wa-* and cca-* custom elements so the component can render in jsdom
@@ -486,6 +488,8 @@ describe('CcaViewEditor', () => {
       unknown:
         "Couldn't check whether Nouveau is enabled; that needs server-admin access. These indexes are kept either way."
     };
+    /** `unknown` for a server admin: access isn't the cause, so no server-admin clause (M2). */
+    const CALLOUT_UNKNOWN_ADMIN = "Couldn't check whether Nouveau is enabled. These indexes are kept either way.";
 
     /** A saved ddoc with a legacy index (no lucene_version, extra key) and a Lucene 10 index. */
     const nouveauDdoc = (): any => ({
@@ -609,7 +613,7 @@ describe('CcaViewEditor', () => {
       await setState('available');
       expect(nouveauItem()).toBeDefined();
       expect(hint()).toBeUndefined();
-      // Only the Nouveau row ever carries a hint.
+      // With `available`, no row carries a hint, the Nouveau row included.
       expect(sr().querySelectorAll('[data-role="add-hint"]')).toHaveLength(0);
     });
 
@@ -632,6 +636,7 @@ describe('CcaViewEditor', () => {
     });
 
     it('warning callout per state for a selected nouveau entry; none for available', async () => {
+      vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(false);
       await setDdoc(nouveauDdoc());
       await select('nouveau', 'legacy');
       for (const state of ['disabled', 'unreachable', 'unknown'] as const) {
@@ -653,11 +658,27 @@ describe('CcaViewEditor', () => {
       expect(callout()).toBeNull();
     });
 
+    it('unknown for a server admin drops the server-admin clause; a non-admin keeps it', async () => {
+      const isAdmin = vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(true);
+      await setDdoc(nouveauDdoc());
+      await select('nouveau', 'legacy');
+      await setState('unknown');
+      const text = () => callout()!.textContent!.replace(/\s+/g, ' ');
+      expect(text()).toContain(CALLOUT_UNKNOWN_ADMIN);
+      expect(text()).not.toContain('server-admin access');
+
+      isAdmin.mockReturnValue(false);
+      ve().requestUpdate();
+      await element.updateComplete;
+      expect(text()).toContain(CALLOUT.unknown);
+    });
+
     it('Check again re-probes with refresh and updates the callout', async () => {
       await setDdoc(nouveauDdoc());
       await select('nouveau', 'legacy');
       await setState('disabled');
       expect(callout()).not.toBeNull();
+      availability().mockClear(); // the open already probed with refresh (I2)
       availability().mockResolvedValue('available');
 
       (sr().querySelector('[data-role="nouveau-recheck"]') as HTMLElement).click();
@@ -666,6 +687,42 @@ describe('CcaViewEditor', () => {
       expect(availability()).toHaveBeenCalledWith({ refresh: true });
       expect(ve().nouveauState).toBe('available');
       expect(callout()).toBeNull();
+    });
+
+    it('Check again is disabled and reads "Checking…" while the refresh runs', async () => {
+      await setDdoc(nouveauDdoc());
+      await select('nouveau', 'legacy');
+      await setState('disabled');
+      let resolve!: (state: NouveauState) => void;
+      availability().mockReturnValue(new Promise<NouveauState>((r) => (resolve = r)));
+      const recheck = () => sr().querySelector('[data-role="nouveau-recheck"]') as HTMLButtonElement;
+
+      recheck().click();
+      await element.updateComplete;
+      expect(recheck().disabled).toBe(true);
+      expect(recheck().textContent?.trim()).toBe('Checking…');
+
+      resolve('disabled');
+      await flush();
+      expect(recheck().disabled).toBe(false);
+      expect(recheck().textContent?.trim()).toBe('Check again');
+    });
+
+    it('overlapping refreshes: only the latest one assigns its answer', async () => {
+      let resolveOlder!: (state: NouveauState) => void;
+      availability()
+        .mockReturnValueOnce(new Promise<NouveauState>((r) => (resolveOlder = r)))
+        .mockResolvedValueOnce('available');
+
+      const older = ve().refreshNouveauState({ refresh: true });
+      await ve().refreshNouveauState({ refresh: true });
+      expect(ve().nouveauState).toBe('available');
+      expect(ve()._nouveauChecking).toBe(false);
+
+      resolveOlder('disabled');
+      await older;
+      expect(ve().nouveauState).toBe('available');
+      expect(ve()._nouveauChecking).toBe(false);
     });
 
     it("non-admin, unknown, saved nouveau index → confirmWithIndex('testdb', '_design/test', <first index>) and its state is used", async () => {
@@ -678,6 +735,48 @@ describe('CcaViewEditor', () => {
 
       expect(confirmWithIndex()).toHaveBeenCalledWith('testdb', '_design/test', 'legacy');
       expect(ve().nouveauState).toBe('available');
+    });
+
+    it('non-admin opening a ddoc whose first index is not open yet (404 "Index does not exist") → unknown, not disabled', async () => {
+      vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(false);
+      vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockResolvedValue(nouveauDdoc());
+      availability().mockResolvedValue('unknown');
+      confirmWithIndex().mockRestore(); // the real request, answered at the fetch boundary
+      const { status, body } = NOUVEAU_FIXTURES.infoIndexNotOpen;
+      const fetchMock = vi.fn(routedFetch({ '/_nouveau_info/legacy': () => jsonResponse(body, status) }));
+      globalThis.fetch = fetchMock as typeof fetch;
+
+      await remount();
+
+      const infoCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('_design/test/_nouveau_info/legacy'));
+      expect(infoCalls).toHaveLength(1);
+      expect(ve().nouveauState).toBe('unknown');
+    });
+
+    it('an admin re-probes availability on every editor open; a non-admin still makes no request', async () => {
+      availability().mockRestore(); // the real service, answered at the fetch boundary
+      resetNouveauCache();
+      const fetchMock = vi.fn(
+        routedFetch({
+          '/_node/_local/_config/nouveau': () => jsonResponse(NOUVEAU_FIXTURES.configSectionEnabled.body),
+          '/_nouveau_analyze': () => jsonResponse(NOUVEAU_FIXTURES.analyzeOk.body)
+        })
+      );
+      globalThis.fetch = fetchMock as typeof fetch;
+      const nouveauCalls = () =>
+        fetchMock.mock.calls.filter(([u]) => /_config\/nouveau|_nouveau/.test(String(u))).length;
+      const isAdmin = vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(true);
+
+      await remount();
+      expect(ve().nouveauState).toBe('available');
+      await remount();
+      expect(nouveauCalls()).toBe(4); // config + analyze, once per open
+
+      isAdmin.mockReturnValue(false);
+      fetchMock.mockClear();
+      await remount();
+      expect(nouveauCalls()).toBe(0);
+      resetNouveauCache();
     });
 
     it('confirmWithIndex is skipped for an admin, without a saved index, or when availability is known', async () => {
@@ -720,9 +819,168 @@ describe('CcaViewEditor', () => {
       confirmWithIndex().mockResolvedValue('available');
 
       await ve().handleSave();
+      await flush(); // the post-save re-confirm runs after the save, not inside it
 
       expect(confirmWithIndex()).toHaveBeenCalledWith('testdb', '_design/test', 'new_index');
       expect(ve().nouveauState).toBe('available');
+    });
+
+    describe('post-save re-confirm', () => {
+      /** A non-admin adds a first index to a ddoc that had none; save and reload are mocked. */
+      async function prepareFirstIndexSave() {
+        vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(false);
+        availability().mockResolvedValue('unknown');
+        await remount(); // mockDesignDoc: no nouveau index yet
+        ve().canWriteDb = true;
+        ve().handleAddFunction('nouveau');
+        let saved: any;
+        vi.spyOn(ctx.designMgmt, 'saveDesignDoc').mockImplementation(async (...args: any[]) => {
+          saved = structuredClone(args[3]);
+          return { ok: true, id: '_design/test', rev: '2-x' };
+        });
+        vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockImplementation(async () => ({ ...saved, _rev: '2-x' }));
+        confirmWithIndex().mockClear();
+      }
+
+      /** Saves under fake timers and lets the first post-save confirm settle. */
+      async function saveWithFakeTimers() {
+        vi.useFakeTimers();
+        await ve().handleSave();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('confirm unknown, then available 1.5 s later → ends available', async () => {
+        await prepareFirstIndexSave();
+        confirmWithIndex().mockResolvedValueOnce('unknown').mockResolvedValueOnce('available');
+
+        await saveWithFakeTimers();
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
+        expect(confirmWithIndex()).toHaveBeenCalledWith('testdb', '_design/test', 'new_index');
+        expect(ve().nouveauState).toBe('unknown');
+
+        await vi.advanceTimersByTimeAsync(1499);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
+        expect(ve().nouveauState).toBe('available');
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
+      });
+
+      it('four unknowns → stops at unknown after 4 calls', async () => {
+        await prepareFirstIndexSave();
+        confirmWithIndex().mockResolvedValue('unknown');
+
+        await saveWithFakeTimers();
+        await vi.advanceTimersByTimeAsync(3 * 1500);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(4);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(4);
+        expect(ve().nouveauState).toBe('unknown');
+      });
+
+      it('stops when the editor is disconnected', async () => {
+        await prepareFirstIndexSave();
+        confirmWithIndex().mockResolvedValue('unknown');
+
+        await saveWithFakeTimers();
+        element.remove();
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
+      });
+
+      it('stops when a newer refresh (Check again) has started', async () => {
+        await prepareFirstIndexSave();
+        confirmWithIndex().mockResolvedValue('unknown');
+
+        await saveWithFakeTimers();
+        await vi.advanceTimersByTimeAsync(500);
+        await element.updateComplete;
+        (sr().querySelector('[data-role="nouveau-recheck"]') as HTMLElement).click();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
+      });
+
+      it('a slow confirm never holds the save', async () => {
+        await prepareFirstIndexSave();
+        confirmWithIndex().mockReturnValue(new Promise<NouveauState>(() => {}));
+        vi.useFakeTimers();
+
+        const settled = vi.fn();
+        void ve().handleSave().then(settled);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
+        expect(settled).toHaveBeenCalled();
+        expect(ve().saveError).toBeNull();
+      });
+
+      it('a throwing confirm never shows "Save failed"', async () => {
+        await prepareFirstIndexSave();
+        const toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
+        confirmWithIndex().mockRejectedValue(new Error('boom'));
+
+        await saveWithFakeTimers();
+
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
+        expect(ve().saveError).toBeNull();
+        expect(toastSpy).toHaveBeenCalledWith('Design document saved', 'success');
+        expect(toastSpy).not.toHaveBeenCalledWith('Save failed - see error details below', 'error');
+      });
+
+      it('an admin in unknown gets one post-save refresh and no retries', async () => {
+        vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(true);
+        availability().mockResolvedValue('unknown');
+        vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockResolvedValue(nouveauDdoc());
+        await remount();
+        vi.spyOn(ctx.designMgmt, 'saveDesignDoc').mockResolvedValue({ ok: true, id: '_design/test', rev: '2-x' });
+        availability().mockClear();
+        confirmWithIndex().mockClear();
+
+        await saveWithFakeTimers();
+        expect(availability()).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(availability()).toHaveBeenCalledTimes(1);
+        expect(confirmWithIndex()).not.toHaveBeenCalled();
+      });
+
+      it('the post-save refresh runs only when the state is unknown', async () => {
+        vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(false);
+        vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockResolvedValue(nouveauDdoc());
+        vi.spyOn(ctx.designMgmt, 'saveDesignDoc').mockResolvedValue({ ok: true, id: '_design/test', rev: '2-x' });
+        availability().mockResolvedValue('unknown');
+        confirmWithIndex().mockResolvedValue('available');
+        await remount();
+        ve().canWriteDb = true;
+
+        for (const state of ['available', 'disabled', 'unreachable'] as const) {
+          await setState(state);
+          availability().mockClear();
+          confirmWithIndex().mockClear();
+          await ve().handleSave();
+          await flush();
+          expect(availability(), state).not.toHaveBeenCalled();
+          expect(confirmWithIndex(), state).not.toHaveBeenCalled();
+          expect(ve().nouveauState, state).toBe(state);
+        }
+
+        await setState('unknown');
+        await ve().handleSave();
+        await flush();
+        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
+        expect(ve().nouveauState).toBe('available');
+      });
     });
 
     it('settings change goes through updateEntry, keeping index and extra keys, and marks dirty', async () => {
@@ -828,6 +1086,21 @@ describe('CcaViewEditor', () => {
       expect(settings()).toBeNull();
     });
 
+    it('the Nouveau layout modifier is on the editor area only for a selected Nouveau index outside raw mode', async () => {
+      const area = () => sr().querySelector('.ve-editor-area')!;
+      await setDdoc(nouveauDdoc());
+      await select('nouveau', 'legacy');
+      expect(area().classList.contains('ve-editor-area--nouveau')).toBe(true);
+
+      ve().rawMode = true;
+      await element.updateComplete;
+      expect(area().classList.contains('ve-editor-area--nouveau')).toBe(false);
+
+      ve().rawMode = false;
+      await select('views', 'all');
+      expect(area().classList.contains('ve-editor-area--nouveau')).toBe(false);
+    });
+
     it('new design doc (_new) offers Nouveau index once availability resolves', async () => {
       let resolve!: (state: NouveauState) => void;
       availability().mockReturnValue(new Promise<NouveauState>((r) => (resolve = r)));
@@ -886,6 +1159,16 @@ describe('CcaViewEditor', () => {
         expect(settings().savedEntry.lucene_version).toBe(10);
         await settings().updateComplete;
         expect(settings().shadowRoot.querySelector('[data-role="lucene-rebuild-warning"]')).toBeNull();
+      });
+
+      it('a saved legacy index switched to 10 and back to "(not set: legacy 9)" has no lucene_version again', async () => {
+        await pickLucene('10');
+        expect(ve().ddoc.nouveau.legacy.lucene_version).toBe(10);
+
+        await pickLucene('');
+
+        expect(Object.hasOwn(ve().ddoc.nouveau.legacy, 'lucene_version')).toBe(false);
+        expect(ve().ddoc.nouveau.legacy).toEqual(nouveauDdoc().nouveau.legacy);
       });
 
       it('a new or renamed entry gets savedEntry undefined', async () => {

@@ -68,6 +68,17 @@ const NOUVEAU_WARNINGS: Partial<Record<NouveauState | 'checking', string>> = {
     "Couldn't check whether Nouveau is enabled; that needs server-admin access. These indexes are kept either way."
 };
 
+/** `unknown` for a server admin: the probe itself failed, so access isn't the cause (#101). */
+const NOUVEAU_UNKNOWN_ADMIN = "Couldn't check whether Nouveau is enabled. These indexes are kept either way.";
+
+/**
+ * A non-admin's just-saved index answers 404 "Index does not exist" until the Nouveau server
+ * opens it a few seconds later, so a post-save `unknown` is confirmed again: this many attempts
+ * in all, this far apart (#101).
+ */
+const NOUVEAU_RECONFIRM_ATTEMPTS = 4;
+const NOUVEAU_RECONFIRM_DELAY_MS = 1500;
+
 const REDUCE_NONE = '__none__' as const;
 const REDUCE_CUSTOM = '__custom__' as const;
 
@@ -152,6 +163,10 @@ export class CcaViewEditor extends CcaElement {
   @state() private diffSnapshot = '';
   /** Whether this server can build and query Nouveau indexes; `checking` until the first answer (#101). */
   @state() private nouveauState: NouveauState | 'checking' = 'checking';
+  /** While a {@link refreshNouveauState} runs: "Check again" is disabled and reads "Checking…". */
+  @state() private _nouveauChecking = false;
+  /** Bumped by every {@link refreshNouveauState}; only the latest call may assign its answer. */
+  private _nouveauSeq = 0;
   /** The ddoc as last loaded or saved, for comparing an edited entry with what the server holds. */
   private _savedDdoc: Ddoc = {};
 
@@ -221,16 +236,54 @@ export class CcaViewEditor extends CcaElement {
    * `unknown` is refined by asking the first index of the *saved* ddoc for its `_nouveau_info`;
    * an index that isn't saved yet has nothing to answer.
    *
-   * @param opts.refresh - skip the service's cache ("Check again")
+   * Calls can overlap (open, save, "Check again"); only the latest one started assigns, so a slow
+   * older answer can't overwrite a newer one.
+   *
+   * @param opts.refresh - skip the service's cache
+   * @returns whether this call was still the latest when it settled, i.e. its answer was assigned
    */
-  private async refreshNouveauState(opts?: { refresh?: boolean }): Promise<void> {
-    const { nouveau } = getContext();
-    let state = await nouveau.availability(opts);
-    const savedIndex = listSections(this._savedDdoc).find((s) => s.section === 'nouveau')?.fns[0];
-    if (state === 'unknown' && !this.isAdmin && savedIndex !== undefined) {
-      state = await nouveau.confirmWithIndex(this.dbName, this.ddocId, savedIndex);
+  private async refreshNouveauState(opts?: { refresh?: boolean }): Promise<boolean> {
+    const seq = ++this._nouveauSeq;
+    this._nouveauChecking = true;
+    try {
+      const { nouveau } = getContext();
+      let state = await nouveau.availability(opts);
+      const savedIndex = this._savedNouveauIndex();
+      if (state === 'unknown' && !this.isAdmin && savedIndex !== undefined) {
+        state = await nouveau.confirmWithIndex(this.dbName, this.ddocId, savedIndex);
+      }
+      if (seq !== this._nouveauSeq) return false;
+      this.nouveauState = state;
+      return true;
+    } finally {
+      if (seq === this._nouveauSeq) this._nouveauChecking = false;
     }
-    this.nouveauState = state;
+  }
+
+  /** The first Nouveau index of the saved ddoc: the one a non-admin's confirm asks about. */
+  private _savedNouveauIndex(): string | undefined {
+    return listSections(this._savedDdoc).find((s) => s.section === 'nouveau')?.fns[0];
+  }
+
+  /**
+   * After a successful save, when the state is `unknown`: refresh it, so a non-admin who just
+   * saved their first index learns whether it works. That index answers 404 "Index does not
+   * exist" for a few seconds, so while a non-admin's saved index still answers `unknown`, confirm
+   * again, up to {@link NOUVEAU_RECONFIRM_ATTEMPTS} attempts in all,
+   * {@link NOUVEAU_RECONFIRM_DELAY_MS} apart. Stops early on any other answer, once the editor is
+   * disconnected, or when a newer refresh ("Check again", another save) has started.
+   */
+  private async reconfirmNouveauAfterSave(): Promise<void> {
+    if (this.nouveauState !== 'unknown') return;
+    for (let attempt = 1; ; attempt++) {
+      if (!(await this.refreshNouveauState())) return;
+      const confirmable =
+        this.nouveauState === 'unknown' && !this.isAdmin && this._savedNouveauIndex() !== undefined;
+      if (!confirmable || attempt >= NOUVEAU_RECONFIRM_ATTEMPTS) return;
+      const seq = this._nouveauSeq;
+      await new Promise((resolve) => setTimeout(resolve, NOUVEAU_RECONFIRM_DELAY_MS));
+      if (!this.isConnected || seq !== this._nouveauSeq) return;
+    }
   }
 
   private _beforeUnload = (e: BeforeUnloadEvent) => {
@@ -455,7 +508,9 @@ export class CcaViewEditor extends CcaElement {
     }
 
     // loadDesignDoc catches its own errors, so the state resolves for new, loaded and failed docs alike.
-    void this.loadDesignDoc().then(() => this.refreshNouveauState());
+    // `refresh`: an admin re-probes on every open, so a server switched on or off since (for
+    // example through the Config page) is seen without a page reload. Non-admins make no request.
+    void this.loadDesignDoc().then(() => this.refreshNouveauState({ refresh: true }));
     this._fetchSampledProperties();
   }
 
@@ -889,6 +944,7 @@ export class CcaViewEditor extends CcaElement {
   }
 
   private async handleSave() {
+    let saved = false;
     try {
       let body: Ddoc;
       if (this.rawMode || !this.isJS) {
@@ -960,8 +1016,7 @@ export class CcaViewEditor extends CcaElement {
       if (currentSection && currentName) {
         this.selectFn(currentSection, currentName);
       }
-      // A non-admin's first saved Nouveau index can now tell whether Nouveau answers.
-      if (this.nouveauState === 'unknown') await this.refreshNouveauState();
+      saved = true;
     } catch (error: any) {
       const body = error?.body || {};
       const title = body?.title;
@@ -971,6 +1026,13 @@ export class CcaViewEditor extends CcaElement {
 
       this.saveError = { title, ...parsed, errorDetail: detailedError };
       toast('Save failed - see error details below', 'error');
+    }
+    // Outside the try and not awaited: a slow re-confirm must not hold the save, and a failure
+    // in it is not a failed save.
+    if (saved) {
+      void this.reconfirmNouveauAfterSave().catch((error) =>
+        log.warn('Could not re-check Nouveau after saving', error instanceof Error ? error : { error })
+      );
     }
   }
 
@@ -1339,7 +1401,8 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
 
   /** Above the editor for a selected Nouveau index, when the server can't build or query it (#101). */
   private _renderNouveauWarning() {
-    const message = NOUVEAU_WARNINGS[this.nouveauState];
+    const message =
+      this.nouveauState === 'unknown' && this.isAdmin ? NOUVEAU_UNKNOWN_ADMIN : NOUVEAU_WARNINGS[this.nouveauState];
     if (this.selectedSection !== 'nouveau' || this.rawMode || !message) return nothing;
     return html`
       <wa-callout class="ve-nouveau-warning" data-role="nouveau-warning" variant="warning">
@@ -1349,9 +1412,10 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
           type="button"
           class="ve-nouveau-recheck"
           data-role="nouveau-recheck"
+          ?disabled=${this._nouveauChecking}
           @click=${() => void this.refreshNouveauState({ refresh: true })}
         >
-          Check again
+          ${this._nouveauChecking ? 'Checking…' : 'Check again'}
         </button>
       </wa-callout>
     `;
@@ -1460,6 +1524,8 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
     const sections = this.getSections();
     const isView = this.selectedSection === 'views';
     const isMapTab = this.activeTab === 'map';
+    /** Monaco plus the settings panel share the column (#101). */
+    const nouveauLayout = this.selectedSection === 'nouveau' && !this.rawMode;
 
     // ── Non-JS design docs: minimal layout (header + editor only) ──────────
     if (!this.isJS) {
@@ -1704,6 +1770,9 @@ ${this.tokenPrompt.render()}
         .ve-sidebar-section.section-views {
           border-left-color: var(--wa-color-blue-50);
         }
+        .ve-sidebar-section.section-nouveau {
+          border-left-color: var(--wa-color-cyan-50);
+        }
         .ve-sidebar-section.section-filters {
           border-left-color: var(--wa-color-yellow-60);
         }
@@ -1869,20 +1938,29 @@ ${this.tokenPrompt.render()}
           cursor: pointer;
           text-decoration: underline;
         }
+        .ve-nouveau-recheck:disabled {
+          color: var(--wa-color-text-quiet);
+          cursor: default;
+          text-decoration: none;
+        }
+        /* The settings panel shrinks and scrolls inside the fixed-height column instead of being
+         * clipped; its floor keeps a row or two in view. */
         .ve-nouveau-settings {
-          flex-shrink: 0;
+          flex: 0 1 auto;
+          min-height: 6rem;
           max-height: 40vh;
           overflow-y: auto;
           padding: 0.75rem 1rem;
           border-top: 1px solid var(--wa-color-border-quiet);
         }
-        .editor-container {
-          flex: 1;
-          width: 100%;
-          min-height: 300px;
-          height: 100%;
-          position: relative;
-          overflow: hidden;
+        /* With a Nouveau index selected, Monaco gives up some of its floor to the settings panel,
+         * and on a column still too short (a save error at a low viewport) the area scrolls rather
+         * than cutting off what is below. Views keep their layout. */
+        .ve-editor-area.ve-editor-area--nouveau {
+          overflow-y: auto;
+        }
+        .ve-editor-area--nouveau cca-monaco-editor {
+          min-height: 10rem;
         }
 
         .ve-quick-strip {
@@ -2177,7 +2255,7 @@ ${this.tokenPrompt.render()}
         </div>
 
         <!-- Editor area -->
-        <div slot="end" class="ve-editor-area">
+        <div slot="end" class="ve-editor-area ${nouveauLayout ? 've-editor-area--nouveau' : ''}">
           <!-- Function header with tabs -->
           <div class="ve-fn-header">
             ${this.selectedName ? this._renderFunctionHeaderContent() : this._renderEmptyFunctionHeader()}

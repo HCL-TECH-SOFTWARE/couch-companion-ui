@@ -27,12 +27,20 @@
 services:
   couchdb:
     image: couchdb:3.5.3
+    # The stock entrypoint chowns/chmods everything under /opt/couchdb that it
+    # doesn't own. A read-only bind mount there makes it exit and restart-loop;
+    # a writable one would hand the repo's nouveau.ini to the container's
+    # couchdb uid on a native Linux host. So the ini is mounted read-only
+    # outside /opt/couchdb, and this wrapper copies it into local.d before
+    # handing over to the image's own entrypoint (ENTRYPOINT
+    # ["tini","--","/docker-entrypoint.sh"]). Overriding the entrypoint clears
+    # the image's CMD, so `command` restates it. `$$` is compose's escape for $.
+    # 00- keeps the copy ahead of the image's docker.ini, which must stay last
+    # in the chain because CouchDB writes runtime config changes there.
+    entrypoint: ["sh", "-c", "cp /nouveau.ini /opt/couchdb/etc/local.d/00-nouveau.ini && exec tini -- /docker-entrypoint.sh \"$$@\"", "--"]
+    command: ["/opt/couchdb/bin/couchdb"]
     volumes:
-      # 00- keeps this ahead of the image's docker.ini, which must stay last in
-      # the chain because CouchDB writes runtime config changes there.
-      # Not mounted :ro: the image entrypoint chmods/chowns everything under
-      # /opt/couchdb/etc, and a read-only file makes it exit and restart-loop.
-      - ./nouveau.ini:/opt/couchdb/etc/local.d/00-nouveau.ini
+      - ./nouveau.ini:/nouveau.ini:ro
 
   nouveau:
     image: couchdb:3.5.3-nouveau
