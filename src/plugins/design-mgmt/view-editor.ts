@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { html } from 'lit';
+import { html, nothing } from 'lit';
 import { createRef, Ref, ref } from 'lit/directives/ref.js';
 // The API entry, not the package root: `monaco.languages.CompletionItemKind` below is a runtime
 // value, so importing `monaco-editor` here would pull the everything-entry — all 80 grammars, every
@@ -34,6 +34,7 @@ import { getLogger } from '../../services/log-service.js';
 import { isDatabaseAdmin } from '../../services/db-mgmt-service.js';
 import type { CcaMonacoEditor } from '../../components/cca-monaco-editor.js';
 import type { TestViewResult } from '../../services/design-mgmt-service.js';
+import type { NouveauState } from '../../services/nouveau-service.js';
 import { GitTokenPrompt, reportSyncToRepoResult } from './git-sync-ui.js';
 import {
   addableSections,
@@ -50,11 +51,22 @@ import {
   type Ddoc,
   type SectionId
 } from './ddoc-sections.js';
+import { applyNouveauSettings, type NouveauIndexEntry, type NouveauSettingsChange } from './nouveau-settings.js';
 import '../../components/cca-monaco-editor.js';
 import WaCheckbox from '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import WaSwitch from '@awesome.me/webawesome/dist/components/switch/switch.js';
 
 const log = getLogger('plugins/design-mgmt/view-editor');
+
+/** The callout over a selected Nouveau index for each state in which it can't be built or queried (#101). */
+const NOUVEAU_WARNINGS: Partial<Record<NouveauState | 'checking', string>> = {
+  disabled:
+    "Nouveau is turned off on this server ([nouveau] enable). These indexes are kept, but they won't build or answer queries.",
+  unreachable:
+    "Nouveau is enabled, but its search server can't be reached. These indexes are kept, but they won't build or answer queries until it's back.",
+  unknown:
+    "Couldn't check whether Nouveau is enabled; that needs server-admin access. These indexes are kept either way."
+};
 
 const REDUCE_NONE = '__none__' as const;
 const REDUCE_CUSTOM = '__custom__' as const;
@@ -138,6 +150,10 @@ export class CcaViewEditor extends CcaElement {
   } | null = null;
   @state() private diffMode = false;
   @state() private diffSnapshot = '';
+  /** Whether this server can build and query Nouveau indexes; `checking` until the first answer (#101). */
+  @state() private nouveauState: NouveauState | 'checking' = 'checking';
+  /** The ddoc as last loaded or saved, for comparing an edited entry with what the server holds. */
+  private _savedDdoc: Ddoc = {};
 
   @state() private quickTest: QuickTestState | null = null;
   @state() private quickTestRunning = false;
@@ -159,7 +175,8 @@ export class CcaViewEditor extends CcaElement {
 
   /** Server admin — the synchronous fast path {@link refreshCanWriteDb} checks before reading
    *  `{db}/_security`; a server admin bypasses every database's security document. Not used
-   *  directly to gate anything in this editor — see {@link canWriteDb}. */
+   *  directly to gate editing — see {@link canWriteDb}; {@link refreshNouveauState} uses it to
+   *  decide whether an `unknown` is worth asking a saved index about. */
   private get isAdmin(): boolean {
     return getContext().auth.isAdmin;
   }
@@ -197,6 +214,23 @@ export class CcaViewEditor extends CcaElement {
       log.warn('Could not read database access control; treating as read-only', error instanceof Error ? error : { error });
       this.canWriteDb = false;
     }
+  }
+
+  /**
+   * Resolves {@link nouveauState}. Only a server admin can probe Nouveau itself, so a non-admin's
+   * `unknown` is refined by asking the first index of the *saved* ddoc for its `_nouveau_info`;
+   * an index that isn't saved yet has nothing to answer.
+   *
+   * @param opts.refresh - skip the service's cache ("Check again")
+   */
+  private async refreshNouveauState(opts?: { refresh?: boolean }): Promise<void> {
+    const { nouveau } = getContext();
+    let state = await nouveau.availability(opts);
+    const savedIndex = listSections(this._savedDdoc).find((s) => s.section === 'nouveau')?.fns[0];
+    if (state === 'unknown' && !this.isAdmin && savedIndex !== undefined) {
+      state = await nouveau.confirmWithIndex(this.dbName, this.ddocId, savedIndex);
+    }
+    this.nouveauState = state;
   }
 
   private _beforeUnload = (e: BeforeUnloadEvent) => {
@@ -305,20 +339,23 @@ export class CcaViewEditor extends CcaElement {
     if (!this.canWriteDb) {
       return html`<span class="ve-readonly-note">Read-only</span>`;
     }
+    const caps = { nouveau: this.nouveauState };
     return html`
       <wa-dropdown style="width: 100%;" placement="top">
         <wa-button slot="trigger" size="s" appearance="filled-outlined" style="width: 100%;"
           >+ Add function</wa-button
         >
-        ${addableSections({ nouveau: 'checking' }).flatMap(({ id, add }) =>
-          add
-            ? [
-                html`<wa-dropdown-item @click=${() => this.handleAddFunction(id)}
-                  >${add.menuLabel}</wa-dropdown-item
-                >`
-              ]
-            : []
-        )}
+        ${addableSections(caps).flatMap(({ id, add }) => {
+          if (!add) return [];
+          const hint = add.hint?.(caps);
+          return [
+            html`<wa-dropdown-item @click=${() => this.handleAddFunction(id)}
+              >${add.menuLabel}${hint
+                ? html`<span class="ve-add-hint" data-role="add-hint">${hint}</span>`
+                : nothing}</wa-dropdown-item
+            >`
+          ];
+        })}
       </wa-dropdown>
     `;
   }
@@ -417,7 +454,8 @@ export class CcaViewEditor extends CcaElement {
       }
     }
 
-    this.loadDesignDoc();
+    // loadDesignDoc catches its own errors, so the state resolves for new, loaded and failed docs alike.
+    void this.loadDesignDoc().then(() => this.refreshNouveauState());
     this._fetchSampledProperties();
   }
 
@@ -685,6 +723,7 @@ export class CcaViewEditor extends CcaElement {
   private async loadDesignDoc() {
     if (this.ddocId === '_new') {
       this.ddoc = { _id: '_design/' };
+      this._savedDdoc = {};
       this.isJS = true; // New design docs default to JS since that's more common and the editor is optimized for it
       this._updateHeaderActions();
       return;
@@ -696,6 +735,7 @@ export class CcaViewEditor extends CcaElement {
         this.ddocId
       );
       this.ddoc = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Ddoc;
+      this._savedDdoc = structuredClone(this.ddoc);
       this.isJS = !this.ddoc.language || this.ddoc.language === 'javascript';
       const sections = this.getSections();
       if (sections.length)
@@ -920,6 +960,8 @@ export class CcaViewEditor extends CcaElement {
       if (currentSection && currentName) {
         this.selectFn(currentSection, currentName);
       }
+      // A non-admin's first saved Nouveau index can now tell whether Nouveau answers.
+      if (this.nouveauState === 'unknown') await this.refreshNouveauState();
     } catch (error: any) {
       const body = error?.body || {};
       const title = body?.title;
@@ -1278,6 +1320,7 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
     const isMapTab = this.activeTab === 'map';
 
     return html`
+      ${this._renderNouveauWarning()}
       <cca-monaco-editor
         ${ref(this.editorRef)}
         .value=${this.getEditorValue()}
@@ -1290,7 +1333,60 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
       ></cca-monaco-editor>
 
       ${isView && !this.rawMode && isMapTab ? this.renderQuickTestStrip() : ''}
+      ${this._renderNouveauSettings()}
     `;
+  }
+
+  /** Above the editor for a selected Nouveau index, when the server can't build or query it (#101). */
+  private _renderNouveauWarning() {
+    const message = NOUVEAU_WARNINGS[this.nouveauState];
+    if (this.selectedSection !== 'nouveau' || this.rawMode || !message) return nothing;
+    return html`
+      <wa-callout class="ve-nouveau-warning" data-role="nouveau-warning" variant="warning">
+        <wa-icon slot="icon" name="triangle-exclamation"></wa-icon>
+        ${message}
+        <button
+          type="button"
+          class="ve-nouveau-recheck"
+          data-role="nouveau-recheck"
+          @click=${() => void this.refreshNouveauState({ refresh: true })}
+        >
+          Check again
+        </button>
+      </wa-callout>
+    `;
+  }
+
+  /** Below the editor for a selected Nouveau index: its analyzers and Lucene version (#101). */
+  private _renderNouveauSettings() {
+    if (this.selectedSection !== 'nouveau' || this.rawMode) return nothing;
+    return html`
+      <cca-nouveau-settings
+        class="ve-nouveau-settings"
+        .entry=${this._nouveauEntry(this.ddoc)}
+        .savedEntry=${this._nouveauEntry(this._savedDdoc)}
+        .entryName=${this.selectedName}
+        .readOnly=${!this.canWriteDb}
+        @nouveau-settings-change=${this.handleNouveauSettingsChange}
+      ></cca-nouveau-settings>
+    `;
+  }
+
+  /** The selected index in `ddoc`; `undefined` when it holds none by that name (new, or renamed since). */
+  private _nouveauEntry(ddoc: Ddoc): NouveauIndexEntry | undefined {
+    const indexes = ddoc.nouveau;
+    return indexes && Object.hasOwn(indexes, this.selectedName)
+      ? (indexes[this.selectedName] as NouveauIndexEntry)
+      : undefined;
+  }
+
+  private handleNouveauSettingsChange(e: CustomEvent<NouveauSettingsChange>) {
+    if (this.selectedSection !== 'nouveau' || !this.selectedName) return;
+    const change = e.detail;
+    this.ddoc = updateEntry(this.ddoc, 'nouveau', this.selectedName, (entry) =>
+      applyNouveauSettings(entry, change)
+    );
+    this._dirty = true;
   }
 
   private _renderSaveErrorPanel() {
@@ -1751,6 +1847,34 @@ ${this.tokenPrompt.render()}
           flex: 1;
           width: 100%;
           min-height: 300px;
+        }
+
+        /* ── Nouveau (#101) ─────────────────────────────────────────────── */
+        .ve-add-hint {
+          display: block;
+          font-size: var(--wa-font-size-xs);
+          color: var(--wa-color-text-quiet);
+        }
+        .ve-nouveau-warning {
+          flex-shrink: 0;
+          margin: 0.5rem 1rem 0;
+          font-size: var(--wa-font-size-s);
+        }
+        .ve-nouveau-recheck {
+          font: inherit;
+          color: var(--wa-color-text-link);
+          background: none;
+          border: none;
+          padding: 0;
+          cursor: pointer;
+          text-decoration: underline;
+        }
+        .ve-nouveau-settings {
+          flex-shrink: 0;
+          max-height: 40vh;
+          overflow-y: auto;
+          padding: 0.75rem 1rem;
+          border-top: 1px solid var(--wa-color-border-quiet);
         }
         .editor-container {
           flex: 1;
