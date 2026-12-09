@@ -118,6 +118,8 @@ export class CcaNouveauSettings extends CcaElement {
   `;
 
   @property({ attribute: false }) entry?: NouveauIndexEntry;
+  /** Name of the selected index; a change means a different entry, so rows are re-seeded. */
+  @property({ attribute: false }) entryName?: string;
   @property({ attribute: false }) savedEntry?: NouveauIndexEntry;
   @property({ type: Boolean }) readOnly = false;
 
@@ -130,10 +132,10 @@ export class CcaNouveauSettings extends CcaElement {
   private _rowsKey = mapKey(undefined);
 
   protected willUpdate(changed: PropertyValues): void {
-    if (!changed.has('entry')) return;
+    if (!changed.has('entry') && !changed.has('entryName')) return;
     const key = mapKey(this.entry?.field_analyzers);
     // The host echoing our own emitted map back must not discard half-edited rows.
-    if (this._seeded && key === this._rowsKey) return;
+    if (this._seeded && !changed.has('entryName') && key === this._rowsKey) return;
     this._seeded = true;
     this._rowsKey = key;
     this._showInvalid = false;
@@ -186,6 +188,7 @@ export class CcaNouveauSettings extends CcaElement {
     return html`
       <wa-select
         data-role="default-analyzer"
+        aria-label="Default analyzer"
         size="s"
         .value=${current ?? ''}
         ?disabled=${this.readOnly}
@@ -206,6 +209,7 @@ export class CcaNouveauSettings extends CcaElement {
       <div class="row" data-role="field-row" ?data-invalid=${invalid}>
         <wa-input
           data-role="field-name"
+          aria-label="Field name"
           size="s"
           placeholder="field name"
           .value=${row.name}
@@ -217,6 +221,7 @@ export class CcaNouveauSettings extends CcaElement {
         ></wa-input>
         <wa-select
           data-role="field-analyzer"
+          aria-label=${row.name.trim() === '' ? 'Analyzer' : `Analyzer for ${row.name.trim()}`}
           size="s"
           .value=${row.analyzer}
           ?disabled=${this.readOnly}
@@ -270,6 +275,7 @@ export class CcaNouveauSettings extends CcaElement {
       <div class="stack">
         <wa-select
           data-role="lucene-version"
+          aria-label="Lucene version"
           size="s"
           .value=${current === undefined ? '' : String(current)}
           ?disabled=${this.readOnly}

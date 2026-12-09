@@ -177,6 +177,49 @@ describe('cca-nouveau-settings', () => {
     }
   });
 
+  it('switching entryName re-seeds rows and clears invalid state, even when both maps are empty', async () => {
+    const { el } = await mount({ index: 'a' });
+    el.entryName = 'a';
+    await el.updateComplete;
+    q(el, 'add-field')!.click();
+    await el.updateComplete;
+    await pick(el, q(qa(el, 'field-row')[0], 'field-name')!, '');
+    expect(qa(el, 'field-row')[0].hasAttribute('data-invalid')).toBe(true);
+    el.entry = { index: 'b' };
+    el.entryName = 'b';
+    await el.updateComplete;
+    expect(qa(el, 'field-row')).toHaveLength(0);
+    q(el, 'add-field')!.click();
+    await el.updateComplete;
+    expect(qa(el, 'field-row')[0].hasAttribute('data-invalid')).toBe(false);
+  });
+
+  it('an echo of the emitted map for the same entryName keeps the rows (including a blank row)', async () => {
+    const { el, events } = await mount({ index: 'a', field_analyzers: { x: 'german' } });
+    el.entryName = 'a';
+    await el.updateComplete;
+    await pick(el, q(qa(el, 'field-row')[0], 'field-analyzer')!, 'french');
+    expect(events).toEqual([{ field_analyzers: { x: 'french' } }]);
+    q(el, 'add-field')!.click();
+    await el.updateComplete;
+    el.entry = { index: 'a', field_analyzers: { x: 'french' } };
+    await el.updateComplete;
+    expect(qa(el, 'field-row')).toHaveLength(2);
+  });
+
+  it('gives every control an accessible name', async () => {
+    const { el } = await mount({ index: 'x', field_analyzers: { title: 'german' } });
+    q(el, 'add-field')!.click();
+    await el.updateComplete;
+    const label = (c: Element) => c.getAttribute('aria-label');
+    expect(label(q(el, 'default-analyzer')!)).toBe('Default analyzer');
+    expect(label(q(el, 'lucene-version')!)).toBe('Lucene version');
+    const rows = qa(el, 'field-row');
+    expect(label(q(rows[0], 'field-name')!)).toBe('Field name');
+    expect(label(q(rows[0], 'field-analyzer')!)).toBe('Analyzer for title');
+    expect(label(q(rows[1], 'field-analyzer')!)).toBe('Analyzer');
+  });
+
   it('no rebuild warning without savedEntry', async () => {
     const { el } = await mount({ index: 'x', lucene_version: 10 });
     expect(q(el, 'lucene-rebuild-warning')).toBeNull();
