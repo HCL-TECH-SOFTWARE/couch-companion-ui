@@ -35,10 +35,23 @@ export interface PluginRoute {
 
 /** Sidebar navigation entry — order determines position in the nav list. */
 export interface NavItem {
+  /**
+   * Stable key that `nav-config.json` customises this item by (#102). Operators write it into a
+   * file the app never rebuilds, so it is a public contract: never rename or reuse one.
+   */
+  id: string;
   label: string;
   path: string;
   icon: string | null;
   order: number;
+}
+
+/**
+ * A nav item after `nav-config.json` has been applied. A disabled item stays in the list so its
+ * label can still title its page; only the menu leaves it out.
+ */
+export interface ResolvedNavItem extends NavItem {
+  disabled: boolean;
 }
 
 /** Allows a plugin to inject a component into a named slot of another component. */

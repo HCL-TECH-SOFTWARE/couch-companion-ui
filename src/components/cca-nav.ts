@@ -19,7 +19,7 @@
 
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
-import type { NavItem } from '../types/plugin.js';
+import type { ResolvedNavItem } from '../types/plugin.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 
 /**
@@ -104,7 +104,12 @@ export class CcaNav extends LitElement {
       width: ${unsafeCSS(NAV_RAIL_COLLAPSED_WIDTH)};
     }
   `;
-  @property({ type: Array }) navItems: NavItem[] = [];
+  /**
+   * Every item to show between Home and Logout, from `cca-shell.ts` after nav-config.json (#102).
+   * Disabled items are in the list — the shell needs their labels for page titles — and are
+   * left out here.
+   */
+  @property({ type: Array }) navItems: ResolvedNavItem[] = [];
   @property({ type: String }) currentPath = '/';
   /** True while cca-shell.ts's rail toggle has collapsed the nav to icon-only.
    *  Reflected to an attribute so :host([collapsed]) below can key off it. */
@@ -113,17 +118,6 @@ export class CcaNav extends LitElement {
   private isActive(path: string) {
     return matchesNavPath(path, this.currentPath);
   }
-
-  private placeholders: NavItem[] = [
-    { label: 'Setup', path: '/setup', icon: 'gears', order: 4 },
-    { label: 'Active Tasks', path: '/active-tasks/$all', icon: 'tasks', order: 5 },
-    {
-      label: 'Configuration',
-      path: '/configuration/$all',
-      icon: 'sliders',
-      order: 6
-    }
-  ];
 
   /** `wa-tooltip`'s `for` target needs a stable, DOM-unique id per link. */
   private navId(path: string): string {
@@ -168,7 +162,7 @@ export class CcaNav extends LitElement {
   }
 
   render() {
-    const allItems = [...this.navItems, ...this.placeholders].sort((a, b) => a.order - b.order);
+    const allItems = this.navItems.filter((item) => !item.disabled).sort((a, b) => a.order - b.order);
 
     return html`
       ${this.renderLink('nav-home', '#/', 'home', 'Home', this.currentPath === '/')}

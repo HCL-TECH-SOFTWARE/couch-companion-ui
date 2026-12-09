@@ -19,6 +19,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { NavItem } from '../src/types/plugin';
+import { CORE_NAV_ITEMS } from '../src/nav-items';
 import { getContext } from '../src/context';
 import '../src/components/cca-nav';
 import type { CcaNav } from '../src/components/cca-nav';
@@ -64,18 +65,43 @@ describe('cca-nav', () => {
       expect(homeLink).toBeTruthy();
     });
 
-    it('renders placeholder items', async () => {
+    // The core items (Setup, Active Tasks, Configuration) come from cca-shell like every other
+    // item, so nav-config.json can customise them (#102). cca-nav adds only Home and Logout.
+    it('renders only the items it is given', async () => {
       el.navItems = [];
       await updated(el);
 
       const root = requireShadowRoot(el);
-      const links = Array.from(root.querySelectorAll('a'));
-      const labels = links.map((l) => l.textContent?.trim()).filter(Boolean);
+      const labels = Array.from(root.querySelectorAll('a'))
+        .map((l) => l.textContent?.trim())
+        .filter(Boolean);
 
-      expect(labels).toContain('Home');
-      expect(labels).toContain('Setup');
-      expect(labels).toContain('Active Tasks');
-      expect(labels).toContain('Configuration');
+      expect(labels).toEqual(['Home', 'Logout']);
+    });
+
+    it('does not render disabled items', async () => {
+      el.navItems = [
+        { id: 'a', label: 'Shown', path: '/shown', icon: null, order: 1, disabled: false },
+        { id: 'b', label: 'Hidden', path: '/hidden', icon: null, order: 2, disabled: true },
+      ];
+      await updated(el);
+
+      const root = requireShadowRoot(el);
+      const labels = Array.from(root.querySelectorAll('a')).map((l) => l.textContent?.trim());
+      expect(labels).toContain('Shown');
+      expect(labels).not.toContain('Hidden');
+    });
+
+    // Labels come from an operator-edited file; they must never be parsed as markup.
+    it('renders a label with markup as text', async () => {
+      const label = '<img src=x onerror=alert(1)>';
+      el.navItems = [{ id: 'x', label, path: '/x', icon: null, order: 1, disabled: false }];
+      await updated(el);
+
+      const root = requireShadowRoot(el);
+      const labels = Array.from(root.querySelectorAll('.nav-label')).map((l) => l.textContent);
+      expect(labels).toContain(label);
+      expect(root.querySelector('a img')).toBeNull();
     });
 
     it('renders custom nav items from props', async () => {
@@ -100,16 +126,7 @@ describe('cca-nav', () => {
       const links = Array.from(root.querySelectorAll('a'));
       const labels = links.map((l) => l.textContent?.trim()).filter(Boolean);
 
-      expect(labels).toEqual([
-        'Home',
-        'First',
-        'Second',
-        'Third',
-        'Setup',
-        'Active Tasks',
-        'Configuration',
-        'Logout'
-      ]);
+      expect(labels).toEqual(['Home', 'First', 'Second', 'Third', 'Logout']);
     });
 
     it('renders icons for items with icon property', async () => {
@@ -216,7 +233,9 @@ describe('cca-nav', () => {
       expect(customLink.getAttribute('href')).toBe('#/custom-path');
     });
 
-    it('placeholder items render with hash hrefs', async () => {
+    it('core items render with hash hrefs', async () => {
+      el.navItems = [...CORE_NAV_ITEMS].map((i) => ({ ...i, disabled: false }));
+      await updated(el);
       const root = requireShadowRoot(el);
       const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a'));
       const setupLink = links.find((l) => l.textContent?.includes('Setup'));
@@ -226,7 +245,9 @@ describe('cca-nav', () => {
 
     // The server-scoped pages route on /:serverId, so their nav entry must carry the
     // $all sentinel. A bare /active-tasks matches no route and lands on the 404 page.
-    it('server-scoped placeholders link to the $all sentinel route', async () => {
+    it('server-scoped core items link to the $all sentinel route', async () => {
+      el.navItems = [...CORE_NAV_ITEMS].map((i) => ({ ...i, disabled: false }));
+      await updated(el);
       const root = requireShadowRoot(el);
       const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a'));
       const href = (label: string) =>
@@ -253,8 +274,8 @@ describe('cca-nav', () => {
       const root = requireShadowRoot(el);
       const links = root.querySelectorAll('a');
       const tooltips = root.querySelectorAll('wa-tooltip');
-      // Home + the one custom item + the three placeholders + Logout.
-      expect(links.length).toBe(6);
+      // Home + the one custom item + Logout.
+      expect(links.length).toBe(3);
       expect(tooltips.length).toBe(links.length);
     });
 

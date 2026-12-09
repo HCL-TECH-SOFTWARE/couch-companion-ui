@@ -34,6 +34,8 @@ describe('app bootstrap contract', () => {
     sessionStorage.clear();
     document.body.innerHTML = '';
     ctx = getContext();
+    // cca-shell fetches nav-config.json on connect (#102); no file means the default menu.
+    vi.spyOn(ctx.navConfig, 'load').mockResolvedValue(undefined);
   });
 
   afterEach(() => {

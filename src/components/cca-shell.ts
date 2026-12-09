@@ -31,7 +31,8 @@ import {
 const log = getLogger("components/cca-shell");
 import type { Route } from "../router.js";
 import type { Banner } from "../types/api.js";
-import type { NavItem } from "../types/plugin.js";
+import type { ResolvedNavItem } from "../types/plugin.js";
+import { CORE_NAV_ITEMS } from "../nav-items.js";
 import "../webawesome.js";
 import "./cca-banner.js";
 import "./cca-login.js";
@@ -270,8 +271,16 @@ export class CcaShell extends LitElement {
   };
   @state() private currentPath = "/";
   @state() private currentRoute: Route | null = null;
+  /**
+   * False until the router has resolved a path for this shell. `currentRoute` is null both
+   * before that and for a path that matches nothing; only the second is "not found". The first
+   * resolve waits for loadPlugins(), which waits for nav-config.json (#102), so without this the
+   * not-found card would flash on every authenticated start.
+   */
+  @state() private routeResolved = false;
   @state() private routeParams: Record<string, string> = {};
-  @state() private navItems: NavItem[] = [];
+  /** Every nav item after nav-config.json, disabled ones included so they still title their page. */
+  @state() private navItems: ResolvedNavItem[] = [];
   @state() private banner: Banner = {};
 
   /** The desktop toggle's own state, persisted under {@link NAV_COLLAPSED_STORAGE_KEY}. */
@@ -309,6 +318,7 @@ export class CcaShell extends LitElement {
     });
 
     this.unsubRouter = ctx.router.subscribe((route, params) => {
+      this.routeResolved = true;
       this.currentRoute = route;
       this.routeParams = params;
       this.currentPath = ctx.router.currentPath();
@@ -430,7 +440,11 @@ export class CcaShell extends LitElement {
     const ctx = getContext();
     this.pluginsLoading = (async () => {
       await ctx.plugins.discoverAndRegister();
-      this.navItems = ctx.plugins.getNavItems();
+      // Set once, already customised, so the menu renders in its final state without a flicker.
+      this.navItems = await ctx.navConfig.resolve([
+        ...ctx.plugins.getNavItems(),
+        ...CORE_NAV_ITEMS,
+      ]);
       this.pluginsLoaded = true;
     })();
 
@@ -484,6 +498,9 @@ export class CcaShell extends LitElement {
   };
 
   private renderContent() {
+    if (!this.routeResolved) {
+      return nothing;
+    }
     if (!this.currentRoute) {
       return html`<cca-not-found>${this.currentPath}</cca-not-found>`;
     }
