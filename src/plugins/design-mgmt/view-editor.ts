@@ -36,7 +36,7 @@ import type { CcaMonacoEditor } from '../../components/cca-monaco-editor.js';
 import type { TestViewResult } from '../../services/design-mgmt-service.js';
 import { GitTokenPrompt, reportSyncToRepoResult } from './git-sync-ui.js';
 import {
-  SECTIONS,
+  addableSections,
   addEntry,
   defaultField,
   deleteEntry,
@@ -310,7 +310,7 @@ export class CcaViewEditor extends CcaElement {
         <wa-button slot="trigger" size="s" appearance="filled-outlined" style="width: 100%;"
           >+ Add function</wa-button
         >
-        ${SECTIONS.flatMap(({ id, add }) =>
+        ${addableSections({ nouveau: 'checking' }).flatMap(({ id, add }) =>
           add
             ? [
                 html`<wa-dropdown-item @click=${() => this.handleAddFunction(id)}
