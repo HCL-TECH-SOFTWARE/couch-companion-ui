@@ -227,7 +227,11 @@ export class CcaViewEditor extends CcaElement {
     return listSections(this.ddoc);
   }
 
-  /** The tab's code field when it is one of the selected section's `codeFields`, else `undefined`. */
+  /**
+ * The tab's code field when it is one of the selected section's `codeFields`, else `undefined`.
+ * It is also `undefined` on the Test tab, so reads and writes fall back to the section's default
+ * field (`map` for views).
+ */
   private _codeField(): CodeField | undefined {
     if (!this.selectedSection) return undefined;
     const { shape } = sectionSpec(this.selectedSection);
@@ -306,10 +310,14 @@ export class CcaViewEditor extends CcaElement {
         <wa-button slot="trigger" size="s" appearance="filled-outlined" style="width: 100%;"
           >+ Add function</wa-button
         >
-        ${SECTIONS.filter((spec) => spec.add).map(
-          (spec) => html`<wa-dropdown-item @click=${() => this.handleAddFunction(spec.id)}
-            >${spec.add!.menuLabel}</wa-dropdown-item
-          >`
+        ${SECTIONS.flatMap(({ id, add }) =>
+          add
+            ? [
+                html`<wa-dropdown-item @click=${() => this.handleAddFunction(id)}
+                  >${add.menuLabel}</wa-dropdown-item
+                >`
+              ]
+            : []
         )}
       </wa-dropdown>
     `;

@@ -186,6 +186,16 @@ describe('updateEntry', () => {
     updateEntry({ views: { v: 'str' } } as unknown as Ddoc, 'views', 'v', (e) => (seen.push(e), e));
     expect(seen).toEqual([{ map: '' }, { map: '' }]);
   });
+
+  it('updateEntry gives the callback a deep copy', () => {
+    const ddoc = deepFreeze<Ddoc>({ views: { v: { map: 'm', opts: { a: 1 } } } } as unknown as Ddoc);
+    const out = updateEntry(ddoc, 'views', 'v', (e) => {
+      (e.opts as { a: number }).a = 2;
+      return e;
+    });
+    expect((out.views?.v as { opts: { a: number } }).opts.a).toBe(2);
+    expect((ddoc.views?.v as { opts: { a: number } }).opts.a).toBe(1);
+  });
 });
 
 describe('addEntry', () => {
@@ -242,6 +252,17 @@ describe('deleteEntry', () => {
     const noValidate = deleteEntry(ddoc, 'validate', 'validate_doc_update');
     expect('validate_doc_update' in noValidate).toBe(false);
     expect(deleteEntry(ddoc, 'filters', 'b').filters).toEqual({ a: 'A', c: 'C' });
+  });
+
+  it("deleteEntry keeps the section's key position in the ddoc", () => {
+    const ddoc = deepFreeze<Ddoc>({
+      _id: 'x',
+      views: { v: { map: 'm' } },
+      filters: { a: 'A', b: 'B' },
+      updates: { u: 'U' },
+      validate_doc_update: 'V'
+    });
+    expect(Object.keys(deleteEntry(ddoc, 'filters', 'b'))).toEqual(Object.keys(ddoc));
   });
 });
 

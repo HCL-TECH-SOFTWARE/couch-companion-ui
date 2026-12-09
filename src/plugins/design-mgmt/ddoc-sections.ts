@@ -172,8 +172,9 @@ function withEntry(ddoc: Ddoc, spec: SectionSpec, name: string, entry: unknown):
 }
 
 /**
- * Applies `update` to an `object` entry (views). `update` receives a shallow copy — a missing or
- * non-object entry arrives as `{ [defaultField]: '' }` — so it may mutate it freely. Other shapes throw.
+ * Applies `update` to an `object` entry (views). `update` receives a deep copy (`structuredClone`) — a missing or
+ * non-object entry arrives as `{ [defaultField]: '' }` — so it may change it freely, nested values
+ * included, without touching the input. Other shapes throw.
  */
 export function updateEntry(
   ddoc: Ddoc,
@@ -184,7 +185,7 @@ export function updateEntry(
   const spec = sectionSpec(section);
   if (spec.shape.kind !== 'object') throw new Error(`updateEntry: ${section} entries are not objects`);
   const current = ownEntry(sectionMap(ddoc, spec), name);
-  const entry: DdocEntry = isPlainObject(current) ? { ...current } : { [spec.shape.defaultField]: '' };
+  const entry: DdocEntry = isPlainObject(current) ? structuredClone(current) : { [spec.shape.defaultField]: '' };
   return withEntry(ddoc, spec, name, update(entry));
 }
 
@@ -216,7 +217,11 @@ export function addEntry(ddoc: Ddoc, section: SectionId): { ddoc: Ddoc; name: st
 
 export type RenameResult = { ok: true; ddoc: Ddoc } | { ok: false; reason: 'single' | 'exists' | 'missing' };
 
-/** Renames a function in place (same order). Refuses `single` sections, unknown `from` and an occupied `to`. */
+/**
+ * Renames a function in place (same order). Refuses `single` sections, unknown `from` and an occupied `to`.
+ * Renaming to the same name returns `{ ok: false, reason: 'exists' }`, so callers must treat an
+ * unchanged name as a no-op before calling this.
+ */
 export function renameEntry(ddoc: Ddoc, section: SectionId, from: string, to: string): RenameResult {
   const spec = sectionSpec(section);
   if (spec.shape.kind === 'single') return { ok: false, reason: 'single' };
@@ -234,5 +239,5 @@ export function deleteEntry(ddoc: Ddoc, section: SectionId, name: string): Ddoc 
   if (spec.shape.kind === 'single') return rest;
   if (!isPlainObject(current)) return { ...ddoc };
   const kept = Object.entries(current).filter(([k]) => k !== name);
-  return kept.length ? { ...rest, [spec.ddocKey]: Object.fromEntries(kept) } : rest;
+  return kept.length ? { ...ddoc, [spec.ddocKey]: Object.fromEntries(kept) } : rest;
 }

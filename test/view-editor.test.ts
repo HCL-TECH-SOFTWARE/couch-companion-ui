@@ -157,6 +157,29 @@ describe('CcaViewEditor', () => {
     });
   });
 
+  // Shared by the two #103 blocks. Always hand the element a fresh clone, never the shared mock.
+  async function setDdoc(ddoc: any) {
+    // @ts-ignore
+    element.ddoc = ddoc;
+    // @ts-ignore
+    element.canWriteDb = true;
+    await element.updateComplete;
+  }
+
+  async function select(section: string, name: string) {
+    // @ts-ignore
+    element.selectFn(section, name);
+    await element.updateComplete;
+  }
+
+  async function rename(value: string) {
+    const input = element.shadowRoot!.querySelector('.ve-fn-name-input') as any;
+    input.value = value;
+    input.dispatchEvent(new Event('change'));
+    await element.updateComplete;
+    return input;
+  }
+
   describe('Sections — current behaviour (#103)', () => {
     const VIEW_STUB = { map: 'function(doc) {\n  emit(doc._id, null);\n}' };
     const FILTER_STUB = 'function(doc, req) {\n  return true;\n}';
@@ -169,29 +192,6 @@ describe('CcaViewEditor', () => {
     beforeEach(async () => {
       toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
     });
-
-    // Always a fresh clone: today's delete mutates nested objects in place.
-    async function setDdoc(ddoc: any) {
-      // @ts-ignore
-      element.ddoc = ddoc;
-      // @ts-ignore
-      element.canWriteDb = true;
-      await element.updateComplete;
-    }
-
-    async function select(section: string, name: string) {
-      // @ts-ignore
-      element.selectFn(section, name);
-      await element.updateComplete;
-    }
-
-    async function rename(value: string) {
-      const input = element.shadowRoot!.querySelector('.ve-fn-name-input') as any;
-      input.value = value;
-      input.dispatchEvent(new Event('change'));
-      await element.updateComplete;
-      return input;
-    }
 
     it('lists sections in table order and hides empty ones', async () => {
       await setDdoc({
@@ -399,26 +399,13 @@ describe('CcaViewEditor', () => {
   });
 
   describe('Section bugs (#103)', () => {
+    const FILTER_STUB = 'function(doc, req) {\n  return true;\n}';
+
     let toastSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(async () => {
       toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
     });
-
-    // Always a fresh clone: never hand the shared mock to the element.
-    async function setDdoc(ddoc: any) {
-      // @ts-ignore
-      element.ddoc = ddoc;
-      // @ts-ignore
-      element.canWriteDb = true;
-      await element.updateComplete;
-    }
-
-    async function select(section: string, name: string) {
-      // @ts-ignore
-      element.selectFn(section, name);
-      await element.updateComplete;
-    }
 
     it("reduce-tab edit keeps the view's other keys", async () => {
       await setDdoc({ views: { c: { map: 'm', reduce: 'function(){}', extra: 1 } } });
@@ -437,16 +424,27 @@ describe('CcaViewEditor', () => {
     it('rename onto an existing name is refused', async () => {
       await setDdoc({ filters: { a: 'A', b: 'B' } });
       await select('filters', 'a');
-      const input = element.shadowRoot!.querySelector('.ve-fn-name-input') as any;
-      input.value = 'b';
-      input.dispatchEvent(new Event('change'));
-      await element.updateComplete;
+      const input = await rename('b');
       // @ts-ignore
       expect(element.ddoc.filters).toEqual({ a: 'A', b: 'B' });
       // @ts-ignore
       expect(element.selectedName).toBe('a');
       expect(input.value).toBe('a');
       expect(toastSpy).toHaveBeenCalledWith('A function named "b" already exists', 'error');
+    });
+
+    it('clicking an add-menu item adds to that item\'s section', async () => {
+      const ddoc = structuredClone(mockDesignDoc) as any;
+      delete ddoc.filters;
+      await setDdoc(ddoc);
+      const items = element.shadowRoot!.querySelectorAll('wa-dropdown-item');
+      expect(items[1].textContent).toContain('Filter');
+      (items[1] as HTMLElement).click();
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.ddoc.filters.new_filter).toBe(FILTER_STUB);
+      // @ts-ignore
+      expect([element.selectedSection, element.selectedName]).toEqual(['filters', 'new_filter']);
     });
 
     it('delete leaves the previous ddoc unchanged', async () => {
