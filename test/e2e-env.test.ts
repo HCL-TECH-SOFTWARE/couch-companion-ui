@@ -27,7 +27,15 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { authMode, missingVar, hasCredentials, sanitizeCouchUrl } from './e2e/helpers/env';
+import {
+  authMode,
+  missingVar,
+  hasCredentials,
+  missingCouchVar,
+  hasCouchCredentials,
+  loadCouchEnv,
+  sanitizeCouchUrl,
+} from './e2e/helpers/env';
 
 const KEYS = [
   'CCA_E2E_GIT_TOKEN',
@@ -125,6 +133,51 @@ describe('the skip gate', () => {
     setRequired();
 
     expect(missingVar()).toBeNull();
+  });
+});
+
+describe('the CouchDB-only gate', () => {
+  it('names CCA_E2E_COUCH_URL when it is missing, ignoring the GitHub variables', () => {
+    expect(missingCouchVar()).toBe('CCA_E2E_COUCH_URL');
+    expect(hasCouchCredentials()).toBe(false);
+  });
+
+  it('treats a blank CCA_E2E_COUCH_URL as missing', () => {
+    process.env.CCA_E2E_COUCH_URL = '   ';
+    expect(missingCouchVar()).toBe('CCA_E2E_COUCH_URL');
+  });
+
+  it('is satisfied by the URL alone in jwt mode, with no GitHub variables', () => {
+    process.env.CCA_E2E_COUCH_URL = 'http://localhost:5984';
+    expect(missingCouchVar()).toBeNull();
+    expect(hasCouchCredentials()).toBe(true);
+  });
+
+  it('requires an admin user, then password, in basic mode', () => {
+    process.env.CCA_E2E_COUCH_URL = 'http://localhost:5984';
+    process.env.CCA_E2E_AUTH_MODE = 'basic';
+    expect(missingCouchVar()).toBe('CCA_E2E_ADMIN_USER');
+    process.env.CCA_E2E_ADMIN_USER = 'admin';
+    expect(missingCouchVar()).toBe('CCA_E2E_ADMIN_PASSWORD');
+    process.env.CCA_E2E_ADMIN_PASSWORD = 'password';
+    expect(missingCouchVar()).toBeNull();
+  });
+
+  it('loadCouchEnv strips userinfo and returns the auth settings', () => {
+    process.env.CCA_E2E_COUCH_URL = 'http://u:p@localhost:5984/';
+    process.env.CCA_E2E_AUTH_MODE = 'basic';
+    process.env.CCA_E2E_ADMIN_USER = 'admin';
+    process.env.CCA_E2E_ADMIN_PASSWORD = 'password';
+    expect(loadCouchEnv()).toMatchObject({
+      couchUrl: 'http://localhost:5984',
+      authMode: 'basic',
+      adminUser: 'admin',
+      adminPassword: 'password',
+    });
+  });
+
+  it('loadCouchEnv throws naming the missing variable', () => {
+    expect(() => loadCouchEnv()).toThrow(/CCA_E2E_COUCH_URL/);
   });
 });
 

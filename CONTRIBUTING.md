@@ -223,9 +223,11 @@ npm run test:coverage
   implementation**. A bare `vi.spyOn(globalThis, 'fetch')` leaves a
   call-through wrapper that later reassignment does not displace — it is the
   one form that defeats the guard.
-- **The one network suite is opt-in.** `npm run test:e2e` covers design-doc
-  GitHub sync only, reads `test/e2e/**`, and skips visibly unless you copy
-  `.env.example` to `.env.local` and fill it in. It does not gate a merge.
+- **The network suites are opt-in.** `npm run test:e2e` reads `test/e2e/**`:
+  design-doc GitHub sync, and Nouveau full-text indexes (which needs only
+  `CCA_E2E_COUCH_URL` plus auth, against a Nouveau-enabled CouchDB). Each skips
+  visibly, with a reason, unless you copy `.env.example` to `.env.local` and
+  fill it in. They do not gate a merge.
 - Web Awesome formatter elements (`wa-format-*`) render into their own shadow
   DOM. Assert on the `value` attribute, not on `textContent`.
 
