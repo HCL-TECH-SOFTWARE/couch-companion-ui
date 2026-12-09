@@ -284,6 +284,24 @@ describe('NavConfigService', () => {
       expect(items.find((i) => i.id === 'topology')!.label).toBe('Map');
       warned(/^\[nav-config\] unknown item id "nope"/);
     });
+
+    // Every login mounts a new shell, which resolves the menu again; the file hasn't changed.
+    it('logs each merge warning once, however often the menu is resolved', async () => {
+      serve(jsonResponse({ version: 1, items: { nope: {} } }));
+      const service = new NavConfigService('/base/', 2000);
+      const first = await service.resolve(DEFAULTS);
+      const second = await service.resolve(DEFAULTS);
+      expect(second).toEqual(first);
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    // JSON `null` is a file with the wrong content, not a missing file.
+    it('warns about a file whose JSON is null rather than treating it as no file', async () => {
+      serve(jsonResponse(null));
+      const items = await new NavConfigService('/base/', 2000).resolve(DEFAULTS);
+      expect(items.map((i) => i.id)).toEqual(DEFAULT_IDS);
+      warned(/^\[nav-config\] the file must contain a JSON object/);
+    });
   });
 
   it('is on the app context', () => {

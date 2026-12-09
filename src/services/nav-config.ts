@@ -138,6 +138,11 @@ export class NavConfigService {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private pending?: Promise<unknown>;
+  /**
+   * Merge warnings already logged. Every login mounts a new shell that resolves the menu again
+   * from the same file, so without this each problem would be reported once per login.
+   */
+  private readonly logged = new Set<string>();
 
   /**
    * @param baseUrl - prefix for the file's URL; Vite's base is `'./'`, so by default the file is
@@ -159,12 +164,16 @@ export class NavConfigService {
   }
 
   /**
-   * Applies the file to `defaults` and logs each part of it that could not be used.
+   * Applies the file to `defaults` and logs each part of it that could not be used, once per page.
    * @param defaults - every nav item the app knows
    */
   async resolve(defaults: readonly NavItem[]): Promise<ResolvedNavItem[]> {
     const { items, warnings } = applyNavConfig(defaults, await this.load());
-    for (const warning of warnings) log.warn(warning);
+    for (const warning of warnings) {
+      if (this.logged.has(warning)) continue;
+      this.logged.add(warning);
+      log.warn(warning);
+    }
     return items;
   }
 

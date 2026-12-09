@@ -253,31 +253,47 @@ describe("cca-shell", () => {
       expect(header().pageTitle).toBe("Configuration");
     });
 
-    it("falls back to the default menu when the file cannot be fetched", async () => {
+    // A real NavConfigService with a 50 ms timeout, so the whole path from fetch to menu runs.
+    it.each([
+      {
+        failure: "cannot be fetched",
+        fetch: () => Promise.reject(new TypeError("Failed to fetch")),
+        warning: /^\[nav-config\] could not load \/nav-config\.json: Failed to fetch/,
+      },
+      {
+        failure: "never answers",
+        fetch: (_url: unknown, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal!.addEventListener("abort", () =>
+              reject(new DOMException("The operation was aborted.", "AbortError")),
+            );
+          }),
+        warning: /^\[nav-config\] could not load \/nav-config\.json: no answer within 50 ms/,
+      },
+    ])("falls back to the default menu, in default order, when the file $failure", async ({ fetch, warning }) => {
       const savedWarn = Logger.logTarget[Level.WARN];
       const warn = vi.fn();
       Logger.logTarget[Level.WARN] = warn;
       try {
+        // Registry order, not menu order: the shell must sort.
         vi.mocked(PluginLoader.prototype.getNavItems).mockReturnValue(
           PLUGIN_REGISTRY.flatMap((r) => r.manifest.nav_items),
         );
         vi.mocked(ctx.navConfig.load).mockImplementation(() =>
           new NavConfigService("/", 50).load(),
         );
-        globalThis.fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+        globalThis.fetch = vi.fn(fetch) as unknown as typeof globalThis.fetch;
 
         await loadPlugins();
 
         const items = nav().navItems as { id: string; disabled: boolean }[];
-        expect(items.map((i) => i.id).sort()).toEqual(
-          [
-            "topology", "databases", "setup", "active-tasks", "configuration",
-            "design-docs", "version-control", "replication", "identity-providers",
-            "users", "banners",
-          ].sort(),
-        );
+        expect(items.map((i) => i.id)).toEqual([
+          "topology", "databases", "setup", "active-tasks", "configuration",
+          "design-docs", "version-control", "replication", "identity-providers",
+          "users", "banners",
+        ]);
         expect(items.every((i) => i.disabled === false)).toBe(true);
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^\[nav-config\] could not load/));
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(warning));
       } finally {
         Logger.logTarget[Level.WARN] = savedWarn;
       }

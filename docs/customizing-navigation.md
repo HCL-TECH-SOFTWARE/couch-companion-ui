@@ -269,8 +269,9 @@ Deleting the file works too, but then every start logs a
 
 ### Console warnings
 
-Every problem logs one warning in the browser console, starting with `[nav-config]`. Type
-`[nav-config]` into the console's filter box to see only these. A valid file logs no warnings.
+Every problem logs one warning per page load in the browser console, starting with
+`[nav-config]`. Type `[nav-config]` into the console's filter box to see only these. A valid file
+logs no warnings.
 
 When the file can't be loaded (the first four rows below), the warning ends with
 "Using the default menu." Each warning contains one of these phrases, so you can search for it:
@@ -353,6 +354,13 @@ A single-file bind mount can look like a stale cache too. Some editors save by w
 and renaming it over the old one, and the container keeps seeing the old file. Write the file in
 place instead (`cat edited.json > nav-config.json`), or restart the container, which also
 restarts CouchDB.
+
+**A Content-Security-Policy that leaves out `'self'`.** In an SPA install, a CSP on your own host
+whose `connect-src` names only the CouchDB origin (for example
+`connect-src https://couch.example.com`) lets the app reach CouchDB but blocks its request for
+`nav-config.json`, which lives on the app's own origin. The warning reads
+`could not load <url>: Failed to fetch`, and the console also shows the CSP violation. Add
+`'self'` to `connect-src`: `connect-src 'self' https://couch.example.com`.
 
 **Invalid JSON** (`<url> is not valid JSON`). Usual causes: a trailing comma, a comment, single
 quotes, or a missing quote around a key. Check the file locally:
