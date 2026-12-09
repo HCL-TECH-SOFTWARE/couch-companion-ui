@@ -31,7 +31,8 @@ import {
 const log = getLogger("components/cca-shell");
 import type { Route } from "../router.js";
 import type { Banner } from "../types/api.js";
-import type { NavItem } from "../types/plugin.js";
+import type { ResolvedNavItem } from "../types/plugin.js";
+import { CORE_NAV_ITEMS } from "../nav-items.js";
 import "../webawesome.js";
 import "./cca-banner.js";
 import "./cca-login.js";
@@ -271,7 +272,8 @@ export class CcaShell extends LitElement {
   @state() private currentPath = "/";
   @state() private currentRoute: Route | null = null;
   @state() private routeParams: Record<string, string> = {};
-  @state() private navItems: NavItem[] = [];
+  /** Every nav item after nav-config.json, disabled ones included so they still title their page. */
+  @state() private navItems: ResolvedNavItem[] = [];
   @state() private banner: Banner = {};
 
   /** The desktop toggle's own state, persisted under {@link NAV_COLLAPSED_STORAGE_KEY}. */
@@ -297,6 +299,9 @@ export class CcaShell extends LitElement {
   async connectedCallback() {
     super.connectedCallback();
     const ctx = getContext();
+    // Start fetching nav-config.json now, before login, so it is usually in hand by the time
+    // loadPlugins() waits for it. load() never rejects.
+    void ctx.navConfig.load();
 
     this.collapsed = localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY) === "true";
 
@@ -430,7 +435,11 @@ export class CcaShell extends LitElement {
     const ctx = getContext();
     this.pluginsLoading = (async () => {
       await ctx.plugins.discoverAndRegister();
-      this.navItems = ctx.plugins.getNavItems();
+      // Set once, already customised, so the menu renders in its final state without a flicker.
+      this.navItems = await ctx.navConfig.resolve([
+        ...ctx.plugins.getNavItems(),
+        ...CORE_NAV_ITEMS,
+      ]);
       this.pluginsLoaded = true;
     })();
 
