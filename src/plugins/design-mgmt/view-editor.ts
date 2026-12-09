@@ -35,6 +35,21 @@ import { isDatabaseAdmin } from '../../services/db-mgmt-service.js';
 import type { CcaMonacoEditor } from '../../components/cca-monaco-editor.js';
 import type { TestViewResult } from '../../services/design-mgmt-service.js';
 import { GitTokenPrompt, reportSyncToRepoResult } from './git-sync-ui.js';
+import {
+  SECTIONS,
+  addEntry,
+  defaultField,
+  deleteEntry,
+  listSections,
+  readSource,
+  renameEntry,
+  sectionSpec,
+  updateEntry,
+  writeSource,
+  type CodeField,
+  type Ddoc,
+  type SectionId
+} from './ddoc-sections.js';
 import '../../components/cca-monaco-editor.js';
 import WaCheckbox from '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import WaSwitch from '@awesome.me/webawesome/dist/components/switch/switch.js';
@@ -72,28 +87,6 @@ function getReduceOptions(couchVersion: string) {
   ] as const;
 }
 
-type DdocView = { map: string; reduce?: string };
-type Ddoc = {
-  _id?: string;
-  _rev?: string;
-  views?: Record<string, DdocView>;
-  filters?: Record<string, string>;
-  lists?: Record<string, string>;
-  shows?: Record<string, string>;
-  updates?: Record<string, string>;
-  validate_doc_update?: string;
-  [key: string]: unknown;
-};
-const SECTION_ORDER = [
-  'views',
-  'filters',
-  'lists',
-  'shows',
-  'updates',
-  'validate'
-] as const;
-type Section = (typeof SECTION_ORDER)[number];
-
 // ─── Quick-test result state ────────────────────────────────────────────────
 // Represents the last run result shown in the inline strip on the Map tab.
 //
@@ -109,24 +102,6 @@ type QuickTestState =
 
 @customElement('cca-view-editor')
 export class CcaViewEditor extends CcaElement {
-  private static readonly SECTION_LABELS: Record<Section, string> = {
-    views: 'view',
-    filters: 'filter',
-    lists: 'list',
-    shows: 'show',
-    updates: 'update',
-    validate: 'validate'
-  };
-
-  private static readonly SECTION_SIGNATURES: Record<Section, string> = {
-    views: 'function(doc)',
-    filters: 'function(doc, req)',
-    lists: 'function(head, req)',
-    shows: 'function(doc, req)',
-    updates: 'function(doc, req)',
-    validate: 'function(newDoc, oldDoc, userCtx)'
-  };
-
   private static readonly QUICK_TEST_ICONS: Record<QuickTestState['status'], { icon: string; label: string }> = {
     success: { icon: 'circle-check', label: 'Result' },
     warning: { icon: 'triangle-exclamation', label: 'Warning' },
@@ -146,12 +121,12 @@ export class CcaViewEditor extends CcaElement {
   @state() private repoBranch = '';
   @state() private ddoc: Ddoc = {};
   @state() private isJS = false;
-  @state() private selectedSection: Section | '' = '';
+  @state() private selectedSection: SectionId | '' = '';
   @state() private selectedName = '';
   @state() private selectedReduce: string = REDUCE_NONE;
   @state() private rawMode = false;
   @state() private _dirty = false;
-  @state() private activeTab: 'map' | 'reduce' | 'test' = 'map';
+  @state() private activeTab: CodeField | 'test' = 'map';
   @state() private testResult: TestViewResult | null = null;
   @state() private sampleDocs = '[{"_id": "doc1", "name": "Example"}]';
   @state() private saveError: {
@@ -248,109 +223,41 @@ export class CcaViewEditor extends CcaElement {
     this.diffMode = checked;
   }
 
-  private getSections(): Array<{
-    section: Section;
-    label: string;
-    fns: string[];
-  }> {
-    const out: Array<{ section: Section; label: string; fns: string[] }> = [];
-    const add = (section: Section, label: string, keys: string[]) => {
-      if (keys.length) out.push({ section, label, fns: keys });
-    };
-    add('views', 'VIEWS', Object.keys(this.ddoc.views ?? {}));
-    add('filters', 'FILTERS', Object.keys(this.ddoc.filters ?? {}));
-    add('lists', 'LISTS', Object.keys(this.ddoc.lists ?? {}));
-    add('shows', 'SHOWS', Object.keys(this.ddoc.shows ?? {}));
-    add('updates', 'UPDATES', Object.keys(this.ddoc.updates ?? {}));
-    if (this.ddoc.validate_doc_update)
-      add('validate', 'VALIDATE', ['validate_doc_update']);
-    return out;
+  private getSections() {
+    return listSections(this.ddoc);
+  }
+
+  /** The tab's code field when it is one of the selected section's `codeFields`, else `undefined`. */
+  private _codeField(): CodeField | undefined {
+    if (!this.selectedSection) return undefined;
+    const { shape } = sectionSpec(this.selectedSection);
+    if (shape.kind !== 'object') return undefined;
+    return this.activeTab !== 'test' && shape.codeFields.includes(this.activeTab) ? this.activeTab : undefined;
   }
 
   private getFnSource(): string {
     if (!this.selectedSection || !this.selectedName) return '';
-    if (this.selectedSection === 'views') {
-      const view = this.ddoc.views?.[this.selectedName];
-      if (this.activeTab === 'reduce') {
-        // Return reduce function if it's a string, empty if it's a built-in or none
-        const reduce = view?.reduce;
-        return typeof reduce === 'string' ? reduce : '';
-      }
-      return view?.map ?? '';
-    }
-    if (this.selectedSection === 'validate')
-      return (this.ddoc.validate_doc_update as string) ?? '';
-    return (this.ddoc as any)[this.selectedSection]?.[this.selectedName] ?? '';
+    return readSource(this.ddoc, this.selectedSection, this.selectedName, this._codeField());
   }
 
   private setFnSource(src: string) {
-    const ddoc = { ...this.ddoc };
-    if (this.selectedSection === 'views') {
-      const currentView = ddoc.views?.[this.selectedName] || { map: '' };
-      if (this.activeTab === 'reduce') {
-        // Update reduce function, preserve map
-        ddoc.views = {
-          ...ddoc.views,
-          [this.selectedName]: { 
-            map: currentView.map || '',
-            reduce: src 
-          }
-        };
-      } else {
-        // Update map function, preserve reduce if it exists
-        ddoc.views = {
-          ...ddoc.views,
-          [this.selectedName]: { 
-            ...currentView,
-            map: src 
-          }
-        };
-      }
-    } else if (this.selectedSection === 'validate') {
-      ddoc.validate_doc_update = src;
-    } else if (this.selectedSection) {
-      (ddoc as any)[this.selectedSection] = {
-        ...(ddoc as any)[this.selectedSection],
-        [this.selectedName]: src
-      };
+    if (this.selectedSection) {
+      this.ddoc = writeSource(this.ddoc, this.selectedSection, this.selectedName, src, this._codeField());
     }
-    this.ddoc = ddoc;
     this._dirty = true;
     // Editing the function invalidates the previous quick-test result.
     this.quickTest = null;
   }
 
-  private selectFn(section: Section, name: string) {
+  private selectFn(section: SectionId, name: string) {
     this.selectedSection = section;
     this.selectedName = name;
-  }
-
-  private sectionBadgeLabel(section: Section): string {
-    return CcaViewEditor.SECTION_LABELS[section];
-  }
-
-  private fnSignature(section: Section): string {
-    return CcaViewEditor.SECTION_SIGNATURES[section];
   }
 
   private handleDeleteFunction() {
     if (!this.selectedSection || !this.selectedName) return;
 
-    const ddoc = { ...this.ddoc };
-
-    if (this.selectedSection === 'validate') {
-      delete ddoc.validate_doc_update;
-    } else {
-      const section = (ddoc as any)[this.selectedSection];
-      if (section) {
-        delete section[this.selectedName];
-        if (Object.keys(section).length === 0) {
-          delete (ddoc as any)[this.selectedSection];
-        }
-      }
-    }
-
-    this.ddoc = ddoc;
+    this.ddoc = deleteEntry(this.ddoc, this.selectedSection, this.selectedName);
     this._dirty = true;
     this.quickTest = null;
 
@@ -378,42 +285,15 @@ export class CcaViewEditor extends CcaElement {
     return `repo_info_v2_${this.serverId}_${this.dbName}`;
   }
 
-  private handleAddFunction(
-    type: 'views' | 'filters' | 'updates' | 'validate'
-  ) {
-    const ddoc = { ...this.ddoc };
-    if (type === 'validate') {
-      if (ddoc.validate_doc_update) {
-        toast('validate_doc_update already exists', 'info');
-        return;
-      }
-      ddoc.validate_doc_update =
-        "function(newDoc, oldDoc, userCtx) {\n  // throw { forbidden: 'message' };\n}";
-      this.ddoc = ddoc;
-      this._dirty = true;
-      this.selectFn('validate', 'validate_doc_update');
-    } else {
-      const base =
-        type === 'views'
-          ? 'new_view'
-          : type === 'filters'
-            ? 'new_filter'
-            : 'new_update';
-      const existing = Object.keys((ddoc as any)[type] ?? {});
-      let name = base;
-      let i = 1;
-      while (existing.includes(name)) name = `${base}_${i++}`;
-      const stub =
-        type === 'views'
-          ? { map: 'function(doc) {\n  emit(doc._id, null);\n}' }
-          : type === 'filters'
-            ? 'function(doc, req) {\n  return true;\n}'
-            : "function(doc, req) {\n  // modify doc\n  return [doc, 'ok'];\n}";
-      (ddoc as any)[type] = { ...((ddoc as any)[type] ?? {}), [name]: stub };
-      this.ddoc = ddoc;
-      this._dirty = true;
-      this.selectFn(type, name);
+  private handleAddFunction(section: SectionId) {
+    const added = addEntry(this.ddoc, section);
+    if (!added) {
+      toast(`${sectionSpec(section).ddocKey} already exists`, 'info');
+      return;
     }
+    this.ddoc = added.ddoc;
+    this._dirty = true;
+    this.selectFn(section, added.name);
   }
 
   /** Adding a function is only ever useful if the result can be saved — same gate as Save. */
@@ -426,16 +306,11 @@ export class CcaViewEditor extends CcaElement {
         <wa-button slot="trigger" size="s" appearance="filled-outlined" style="width: 100%;"
           >+ Add function</wa-button
         >
-        <wa-dropdown-item @click=${() => this.handleAddFunction('views')}>View</wa-dropdown-item>
-        <wa-dropdown-item @click=${() => this.handleAddFunction('filters')}
-          >Filter</wa-dropdown-item
-        >
-        <wa-dropdown-item @click=${() => this.handleAddFunction('updates')}
-          >Update</wa-dropdown-item
-        >
-        <wa-dropdown-item @click=${() => this.handleAddFunction('validate')}
-          >Validate</wa-dropdown-item
-        >
+        ${SECTIONS.filter((spec) => spec.add).map(
+          (spec) => html`<wa-dropdown-item @click=${() => this.handleAddFunction(spec.id)}
+            >${spec.add!.menuLabel}</wa-dropdown-item
+          >`
+        )}
       </wa-dropdown>
     `;
   }
@@ -844,7 +719,7 @@ export class CcaViewEditor extends CcaElement {
       changedProperties.has('selectedName') ||
       changedProperties.has('selectedSection')
     ) {
-      this.activeTab = 'map';
+      this.activeTab = this.selectedSection ? (defaultField(this.selectedSection) ?? 'map') : 'map';
       this.quickTest = null;
 
       this.diffMode = false;
@@ -853,7 +728,11 @@ export class CcaViewEditor extends CcaElement {
     }
 
     // When switching between map/reduce tabs, update the editor content
-    if (changedProperties.has('activeTab') && this.selectedSection === 'views') {
+    if (
+      changedProperties.has('activeTab') &&
+      this.selectedSection &&
+      sectionSpec(this.selectedSection).shape.kind === 'object'
+    ) {
       this._suppressEditorChange = true;
       // Update editor value on next tick to avoid conflicts
       setTimeout(() => {
@@ -1232,24 +1111,14 @@ export class CcaViewEditor extends CcaElement {
           const input = e.target as HTMLInputElement;
           const newName = input.value.trim();
           if (!newName || newName === this.selectedName) return;
-          const ddoc = { ...this.ddoc };
-          if (this.selectedSection === 'validate') {
+          if (!this.selectedSection) return;
+          const renamed = renameEntry(this.ddoc, this.selectedSection, this.selectedName, newName);
+          if (!renamed.ok) {
             input.value = this.selectedName;
+            if (renamed.reason === 'exists') toast(`A function named "${newName}" already exists`, 'error');
             return;
           }
-          const section = this.selectedSection as Exclude<
-            Section,
-            'validate'
-          >;
-          const entries = Object.entries(
-            (ddoc as any)[section] ?? {}
-          );
-          const reordered = entries.map(([k, v]) => [
-            k === this.selectedName ? newName : k,
-            v
-          ]);
-          (ddoc as any)[section] = Object.fromEntries(reordered);
-          this.ddoc = ddoc;
+          this.ddoc = renamed.ddoc;
           this._dirty = true;
           this.selectedName = newName;
         }}
@@ -1286,31 +1155,21 @@ export class CcaViewEditor extends CcaElement {
           @change=${(e: Event) => {
             const val = (e.target as HTMLSelectElement).value;
             this.selectedReduce = val;
-            const ddoc = { ...this.ddoc };
-            const view = {
-              ...ddoc.views?.[this.selectedName]
-            } as DdocView;
-            if (val === REDUCE_NONE) {
-              delete view.reduce;
-            } else if (val === REDUCE_CUSTOM) {
-              // Initialize with template if empty, otherwise keep existing
-              const currentReduce = view.reduce;
-              const isEmptyOrBuiltin = !currentReduce || 
-                typeof currentReduce === 'string' && currentReduce.startsWith('_');
-              
-              if (isEmptyOrBuiltin) {
-                view.reduce = 'function(keys, values, rereduce) {\n  // TODO: implement custom reduce\n  return null;\n}';
+            if (val === REDUCE_CUSTOM) this.activeTab = 'reduce';
+            this.ddoc = updateEntry(this.ddoc, 'views', this.selectedName, (view) => {
+              if (val === REDUCE_NONE) {
+                delete view.reduce;
+              } else if (val === REDUCE_CUSTOM) {
+                // Initialize with template if empty or a builtin, otherwise keep existing
+                const current = view.reduce;
+                if (!current || (typeof current === 'string' && current.startsWith('_'))) {
+                  view.reduce = 'function(keys, values, rereduce) {\n  // TODO: implement custom reduce\n  return null;\n}';
+                }
+              } else {
+                view.reduce = val;
               }
-              // Switch to reduce tab
-              this.activeTab = 'reduce';
-            } else {
-              view.reduce = val;
-            }
-            ddoc.views = {
-              ...ddoc.views,
-              [this.selectedName]: view
-            };
-            this.ddoc = ddoc;
+              return view;
+            });
             this._dirty = true;
           }}
         >

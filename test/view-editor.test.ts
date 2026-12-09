@@ -398,6 +398,79 @@ describe('CcaViewEditor', () => {
     });
   });
 
+  describe('Section bugs (#103)', () => {
+    let toastSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(async () => {
+      toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
+    });
+
+    // Always a fresh clone: never hand the shared mock to the element.
+    async function setDdoc(ddoc: any) {
+      // @ts-ignore
+      element.ddoc = ddoc;
+      // @ts-ignore
+      element.canWriteDb = true;
+      await element.updateComplete;
+    }
+
+    async function select(section: string, name: string) {
+      // @ts-ignore
+      element.selectFn(section, name);
+      await element.updateComplete;
+    }
+
+    it("reduce-tab edit keeps the view's other keys", async () => {
+      await setDdoc({ views: { c: { map: 'm', reduce: 'function(){}', extra: 1 } } });
+      await select('views', 'c');
+      // @ts-ignore
+      element.activeTab = 'reduce';
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.activeTab).toBe('reduce');
+      // @ts-ignore
+      element.setFnSource('R');
+      // @ts-ignore
+      expect(element.ddoc.views.c).toEqual({ map: 'm', reduce: 'R', extra: 1 });
+    });
+
+    it('rename onto an existing name is refused', async () => {
+      await setDdoc({ filters: { a: 'A', b: 'B' } });
+      await select('filters', 'a');
+      const input = element.shadowRoot!.querySelector('.ve-fn-name-input') as any;
+      input.value = 'b';
+      input.dispatchEvent(new Event('change'));
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.ddoc.filters).toEqual({ a: 'A', b: 'B' });
+      // @ts-ignore
+      expect(element.selectedName).toBe('a');
+      expect(input.value).toBe('a');
+      expect(toastSpy).toHaveBeenCalledWith('A function named "b" already exists', 'error');
+    });
+
+    it('delete leaves the previous ddoc unchanged', async () => {
+      await setDdoc(structuredClone(mockDesignDoc));
+      // @ts-ignore
+      const before = element.ddoc.filters;
+      await select('filters', 'important');
+      // @ts-ignore
+      element.handleDeleteFunction();
+      expect(before).toHaveProperty('important');
+    });
+
+    it('reduce selector keeps other view keys', async () => {
+      await setDdoc({ views: { c: { map: 'm', reduce: '_sum', extra: 1 } } });
+      await select('views', 'c');
+      const sel = element.shadowRoot!.querySelector('wa-select[name="reduce"]') as any;
+      sel.value = '__none__';
+      sel.dispatchEvent(new Event('change'));
+      await element.updateComplete;
+      // @ts-ignore
+      expect(element.ddoc.views.c).toEqual({ map: 'm', extra: 1 });
+    });
+  });
+
   describe('Dirty State & Navigation Guard', () => {
     it('should track dirty state when content changes', async () => {
       // @ts-ignore
