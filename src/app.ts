@@ -168,6 +168,10 @@ function consumeLogoutReturn(): void {
  * Fails closed: any error along the way lands on the login screen rather than leaving a half-mounted page.
  */
 async function bootstrap() {
+  // nav-config.json (#102) is a static file next to index.html, so it needs neither the
+  // deployment nor a session. Started first, it overlaps the probe, the session restore and any
+  // login, and is normally in hand before cca-shell's first route waits on it. Never rejects.
+  void ctx.navConfig.load();
   ensureToastMounted();
   subscribeToAuth();
   try {

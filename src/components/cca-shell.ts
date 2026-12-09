@@ -271,6 +271,13 @@ export class CcaShell extends LitElement {
   };
   @state() private currentPath = "/";
   @state() private currentRoute: Route | null = null;
+  /**
+   * False until the router has resolved a path for this shell. `currentRoute` is null both
+   * before that and for a path that matches nothing; only the second is "not found". The first
+   * resolve waits for loadPlugins(), which waits for nav-config.json (#102), so without this the
+   * not-found card would flash on every authenticated start.
+   */
+  @state() private routeResolved = false;
   @state() private routeParams: Record<string, string> = {};
   /** Every nav item after nav-config.json, disabled ones included so they still title their page. */
   @state() private navItems: ResolvedNavItem[] = [];
@@ -299,9 +306,6 @@ export class CcaShell extends LitElement {
   async connectedCallback() {
     super.connectedCallback();
     const ctx = getContext();
-    // Start fetching nav-config.json now, before login, so it is usually in hand by the time
-    // loadPlugins() waits for it. load() never rejects.
-    void ctx.navConfig.load();
 
     this.collapsed = localStorage.getItem(NAV_COLLAPSED_STORAGE_KEY) === "true";
 
@@ -314,6 +318,7 @@ export class CcaShell extends LitElement {
     });
 
     this.unsubRouter = ctx.router.subscribe((route, params) => {
+      this.routeResolved = true;
       this.currentRoute = route;
       this.routeParams = params;
       this.currentPath = ctx.router.currentPath();
@@ -493,6 +498,9 @@ export class CcaShell extends LitElement {
   };
 
   private renderContent() {
+    if (!this.routeResolved) {
+      return nothing;
+    }
     if (!this.currentRoute) {
       return html`<cca-not-found>${this.currentPath}</cca-not-found>`;
     }

@@ -170,9 +170,43 @@ describe("cca-shell", () => {
         label: "server-mgmt",
       });
 
-    it("starts loading nav-config on connect, before login", () => {
-      expect(ctx.auth.state.authenticated).toBe(false);
-      expect(ctx.navConfig.load).toHaveBeenCalled();
+    // The first route waits for nav-config.json; until it is in, the page must not flash the
+    // not-found card for a path that does exist.
+    it("shows no not-found page while nav-config is still loading", async () => {
+      let release!: (config: unknown) => void;
+      vi.mocked(ctx.navConfig.load).mockReturnValue(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      ctx.router.addRoute({
+        path: "/configuration/:serverId",
+        component: "cca-config",
+        label: "config",
+      });
+      window.location.hash = "#/configuration/x";
+      // Let that hashchange land before the new shell subscribes to the router.
+      await new Promise((r) => setTimeout(r, 0));
+      sessionStorage.setItem(
+        "cca_user",
+        JSON.stringify({ name: "kai", roles: ["_admin"], companionServer: "http://couch.local" }),
+      );
+
+      const shell = getEl();
+      try {
+        await updated(shell);
+        await new Promise((r) => setTimeout(r, 0));
+        const main = () => requireShadowRoot(shell).querySelector("main")!;
+        expect(main().querySelector("cca-not-found")).toBeNull();
+
+        release(undefined);
+        await vi.waitFor(() => {
+          expect(main().querySelector("cca-config")).not.toBeNull();
+        });
+      } finally {
+        shell.remove();
+        sessionStorage.clear();
+      }
     });
 
     it("passes the core items to cca-nav", async () => {

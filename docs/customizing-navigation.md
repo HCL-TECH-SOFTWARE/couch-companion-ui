@@ -255,9 +255,10 @@ Deleting the file works too, but then every start logs a
   already open keeps its menu until you reload it. No rebuild, no CouchDB restart.
 - **The browser doesn't serve a stale copy.** The app asks for the file with `cache: 'no-cache'`,
   so the browser checks with the server on every load.
-- **It never blocks start-up.** The app waits at most 2 seconds for the file. A missing file
-  (404), a network error, a timeout or invalid JSON each log a warning, and the app shows the
-  default menu. The request runs alongside the rest of start-up, so normally it adds no delay.
+- **It never stops start-up.** The app requests the file as soon as the page loads, alongside the
+  login check, so normally it adds no delay. If the server is slow to answer, the first page waits
+  for it, but never more than 2 seconds. A missing file (404), a network error, a timeout or
+  invalid JSON each log a warning, and the app shows the default menu.
 - **Items not in the file keep their defaults.** Items are sorted by `order`. Items with the same
   `order` keep their built-in order (the order of the table above).
 - **New releases add items with their defaults.** An older file never breaks and never hides a
