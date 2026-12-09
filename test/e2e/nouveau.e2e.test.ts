@@ -30,7 +30,6 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { ApiClient } from '../../src/services/api-client.js';
-import { ApiError } from '../../src/services/api-error.js';
 import { dbPath, docPath } from '../../src/services/db-mgmt-service.js';
 import { NouveauService, type NouveauState } from '../../src/services/nouveau-service.js';
 
@@ -169,23 +168,18 @@ describe.skipIf(skipReason !== null)('Nouveau E2E (real Nouveau-enabled CouchDB)
     expect(result?.hits.map((h) => h.id).sort()).toEqual([ids.crumble, ids.pie].sort());
   });
 
-  it('_nouveau_info reports the index', async () => {
-    let numDocs: number | undefined;
-    // Bounded retry, so this doesn't depend on the query test above having run: until the Nouveau
-    // server opens the index, info answers 404 "Index does not exist", and num_docs lags the build.
-    for (let attempt = 0; attempt < 10; attempt++) {
-      try {
-        const info = await api.request<{ search_index?: { num_docs?: number } }>(
-          'GET',
-          `${docPath(dbName, DDOC_ID)}/_nouveau_info/by_title`,
-        );
-        numDocs = info.search_index?.num_docs;
-        if (numDocs === 3) break;
-      } catch (err) {
-        if (!(err instanceof ApiError && err.status === 404)) throw err;
-      }
-      await sleep(500);
-    }
-    expect(numDocs).toBe(3);
+  it('_nouveau_info reports the index once a query has brought it up to date', async () => {
+    // Nothing builds the index until it is queried: until then info answers 404 "Index does not
+    // exist" or num_docs 0. A query waits for the index to catch up (update=true is the default),
+    // so run one here rather than depend on the query test above having run first.
+    await api.request('POST', `${docPath(dbName, DDOC_ID)}/_nouveau/by_title`, {
+      q: 'title:apple',
+      limit: 1,
+    });
+    const info = await api.request<{ search_index?: { num_docs?: number } }>(
+      'GET',
+      `${docPath(dbName, DDOC_ID)}/_nouveau_info/by_title`,
+    );
+    expect(info.search_index?.num_docs).toBe(3);
   });
 });
