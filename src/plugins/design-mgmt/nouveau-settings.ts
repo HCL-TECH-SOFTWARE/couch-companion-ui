@@ -329,13 +329,15 @@ export class CcaNouveauSettings extends CcaElement {
   }
 
   render() {
+    // aria-hidden on the visible labels whose control carries the same name through WA's label,
+    // so a screen reader reads it once. "Field analyzers" names a group, not one control.
     return html`
       <div class="settings">
-        <span class="label">Default analyzer</span>
+        <span class="label" aria-hidden="true">Default analyzer</span>
         ${this._renderDefaultAnalyzer()}
         <span class="label">Field analyzers</span>
         ${this._renderFieldAnalyzers()}
-        <span class="label">Lucene version</span>
+        <span class="label" aria-hidden="true">Lucene version</span>
         ${this._renderLucene()}
       </div>
     `;

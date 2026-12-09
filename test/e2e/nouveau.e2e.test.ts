@@ -137,10 +137,11 @@ describe.skipIf(skipReason !== null)('Nouveau E2E (real Nouveau-enabled CouchDB)
     }
   }, 120_000);
 
-  it('confirmWithIndex right after saving the index does not read as disabled', () => {
-    // The just-saved index answers 404 "Index does not exist" until the Nouveau server opens it;
-    // only `not_found`/`missing` means Nouveau is switched off.
-    expect(confirmedAfterSave).not.toBe('disabled');
+  it('confirmWithIndex right after saving the index reads as available', () => {
+    // Before any query, the saved index answers 404 "Index does not exist" until something opens
+    // it. That answer comes from the Nouveau server itself, so it proves Nouveau is on and
+    // reachable.
+    expect(confirmedAfterSave).toBe('available');
   });
 
   it('the design doc round-trips its nouveau block', async () => {

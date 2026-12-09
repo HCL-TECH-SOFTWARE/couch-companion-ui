@@ -304,6 +304,18 @@ describe('cca-nouveau-settings', () => {
     expect(root(el).querySelectorAll('[aria-label]')).toHaveLength(0);
   });
 
+  it('hides the visible grid labels that duplicate a control label from screen readers, not the group heading', async () => {
+    const { el } = await mount({ index: 'x' });
+    const gridLabel = (text: string) =>
+      [...root(el).querySelectorAll('.label')].find((l) => l.textContent?.trim() === text)!;
+    expect(gridLabel('Default analyzer').getAttribute('aria-hidden')).toBe('true');
+    expect(gridLabel('Lucene version').getAttribute('aria-hidden')).toBe('true');
+    expect(gridLabel('Field analyzers').hasAttribute('aria-hidden')).toBe(false);
+    // The controls keep their own names.
+    expect(q(el, 'default-analyzer')!.getAttribute('label')).toBe('Default analyzer');
+    expect(q(el, 'lucene-version')!.getAttribute('label')).toBe('Lucene version');
+  });
+
   it('no rebuild warning without savedEntry', async () => {
     const { el } = await mount({ index: 'x', lucene_version: 10 });
     expect(q(el, 'lucene-rebuild-warning')).toBeNull();

@@ -689,23 +689,38 @@ describe('CcaViewEditor', () => {
       expect(callout()).toBeNull();
     });
 
-    it('Check again is disabled and reads "Checking…" while the refresh runs', async () => {
+    it('Check again reads "Checking…" while a refresh runs but stays enabled; a second click\'s answer is the one that lands', async () => {
       await setDdoc(nouveauDdoc());
       await select('nouveau', 'legacy');
       await setState('disabled');
-      let resolve!: (state: NouveauState) => void;
-      availability().mockReturnValue(new Promise<NouveauState>((r) => (resolve = r)));
+      let resolveFirst!: (state: NouveauState) => void;
+      let resolveSecond!: (state: NouveauState) => void;
+      availability().mockClear(); // the open already probed (I2)
+      availability()
+        .mockReturnValueOnce(new Promise<NouveauState>((r) => (resolveFirst = r)))
+        .mockReturnValueOnce(new Promise<NouveauState>((r) => (resolveSecond = r)));
       const recheck = () => sr().querySelector('[data-role="nouveau-recheck"]') as HTMLButtonElement;
 
       recheck().click();
       await element.updateComplete;
-      expect(recheck().disabled).toBe(true);
       expect(recheck().textContent?.trim()).toBe('Checking…');
-
-      resolve('disabled');
-      await flush();
+      expect(recheck().getAttribute('aria-busy')).toBe('true');
       expect(recheck().disabled).toBe(false);
+
+      // A request that never settles must not lock the control: a second click starts a new refresh.
+      recheck().click();
+      await element.updateComplete;
+      expect(availability()).toHaveBeenCalledTimes(2);
+
+      resolveSecond('unreachable');
+      await flush();
+      expect(ve().nouveauState).toBe('unreachable');
       expect(recheck().textContent?.trim()).toBe('Check again');
+      expect(recheck().hasAttribute('aria-busy')).toBe(false);
+
+      resolveFirst('available');
+      await flush();
+      expect(ve().nouveauState).toBe('unreachable');
     });
 
     it('overlapping refreshes: only the latest one assigns its answer', async () => {
@@ -737,7 +752,7 @@ describe('CcaViewEditor', () => {
       expect(ve().nouveauState).toBe('available');
     });
 
-    it('non-admin opening a ddoc whose first index is not open yet (404 "Index does not exist") → unknown, not disabled', async () => {
+    it('non-admin opening a ddoc whose first index is not open yet (404 "Index does not exist") → available', async () => {
       vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(false);
       vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockResolvedValue(nouveauDdoc());
       availability().mockResolvedValue('unknown');
@@ -750,7 +765,7 @@ describe('CcaViewEditor', () => {
 
       const infoCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('_design/test/_nouveau_info/legacy'));
       expect(infoCalls).toHaveLength(1);
-      expect(ve().nouveauState).toBe('unknown');
+      expect(ve().nouveauState).toBe('available');
     });
 
     it('an admin re-probes availability on every editor open; a non-admin still makes no request', async () => {
@@ -819,13 +834,13 @@ describe('CcaViewEditor', () => {
       confirmWithIndex().mockResolvedValue('available');
 
       await ve().handleSave();
-      await flush(); // the post-save re-confirm runs after the save, not inside it
+      await flush(); // the post-save confirm runs after the save, not inside it
 
       expect(confirmWithIndex()).toHaveBeenCalledWith('testdb', '_design/test', 'new_index');
       expect(ve().nouveauState).toBe('available');
     });
 
-    describe('post-save re-confirm', () => {
+    describe('post-save confirm', () => {
       /** A non-admin adds a first index to a ddoc that had none; save and reload are mocked. */
       async function prepareFirstIndexSave() {
         vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(false);
@@ -842,83 +857,44 @@ describe('CcaViewEditor', () => {
         confirmWithIndex().mockClear();
       }
 
-      /** Saves under fake timers and lets the first post-save confirm settle. */
-      async function saveWithFakeTimers() {
-        vi.useFakeTimers();
-        await ve().handleSave();
-        await vi.advanceTimersByTimeAsync(0);
-      }
-
       afterEach(() => {
         vi.useRealTimers();
       });
 
-      it('confirm unknown, then available 1.5 s later → ends available', async () => {
+      it('a just-saved index answering 404 "Index does not exist" → available', async () => {
         await prepareFirstIndexSave();
-        confirmWithIndex().mockResolvedValueOnce('unknown').mockResolvedValueOnce('available');
+        confirmWithIndex().mockRestore(); // the real request, answered at the fetch boundary
+        const { status, body } = NOUVEAU_FIXTURES.infoIndexNotOpen;
+        const fetchMock = vi.fn(routedFetch({ '/_nouveau_info/new_index': () => jsonResponse(body, status) }));
+        globalThis.fetch = fetchMock as typeof fetch;
 
-        await saveWithFakeTimers();
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
-        expect(confirmWithIndex()).toHaveBeenCalledWith('testdb', '_design/test', 'new_index');
-        expect(ve().nouveauState).toBe('unknown');
+        await ve().handleSave();
+        await flush();
 
-        await vi.advanceTimersByTimeAsync(1499);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(1);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
+        const infoCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('_design/test/_nouveau_info/new_index'));
+        expect(infoCalls).toHaveLength(1);
         expect(ve().nouveauState).toBe('available');
-
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
       });
 
-      it('four unknowns → stops at unknown after 4 calls', async () => {
+      it('a post-save unknown is confirmed once, not retried', async () => {
         await prepareFirstIndexSave();
         confirmWithIndex().mockResolvedValue('unknown');
+        vi.useFakeTimers();
 
-        await saveWithFakeTimers();
-        await vi.advanceTimersByTimeAsync(3 * 1500);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(4);
-
+        await ve().handleSave();
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(4);
-        expect(ve().nouveauState).toBe('unknown');
-      });
-
-      it('stops when the editor is disconnected', async () => {
-        await prepareFirstIndexSave();
-        confirmWithIndex().mockResolvedValue('unknown');
-
-        await saveWithFakeTimers();
-        element.remove();
-        await vi.advanceTimersByTimeAsync(10_000);
 
         expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
-      });
-
-      it('stops when a newer refresh (Check again) has started', async () => {
-        await prepareFirstIndexSave();
-        confirmWithIndex().mockResolvedValue('unknown');
-
-        await saveWithFakeTimers();
-        await vi.advanceTimersByTimeAsync(500);
-        await element.updateComplete;
-        (sr().querySelector('[data-role="nouveau-recheck"]') as HTMLElement).click();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
-
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(confirmWithIndex()).toHaveBeenCalledTimes(2);
+        expect(ve().nouveauState).toBe('unknown');
       });
 
       it('a slow confirm never holds the save', async () => {
         await prepareFirstIndexSave();
         confirmWithIndex().mockReturnValue(new Promise<NouveauState>(() => {}));
-        vi.useFakeTimers();
 
         const settled = vi.fn();
         void ve().handleSave().then(settled);
-        await vi.advanceTimersByTimeAsync(0);
+        await flush();
 
         expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
         expect(settled).toHaveBeenCalled();
@@ -930,7 +906,8 @@ describe('CcaViewEditor', () => {
         const toastSpy = vi.spyOn(await import('../src/components/cca-toast.js'), 'toast');
         confirmWithIndex().mockRejectedValue(new Error('boom'));
 
-        await saveWithFakeTimers();
+        await ve().handleSave();
+        await flush();
 
         expect(confirmWithIndex()).toHaveBeenCalledTimes(1);
         expect(ve().saveError).toBeNull();
@@ -938,7 +915,7 @@ describe('CcaViewEditor', () => {
         expect(toastSpy).not.toHaveBeenCalledWith('Save failed - see error details below', 'error');
       });
 
-      it('an admin in unknown gets one post-save refresh and no retries', async () => {
+      it('an admin in unknown gets one post-save availability refresh and no confirm', async () => {
         vi.spyOn(ctx.auth, 'isAdmin', 'get').mockReturnValue(true);
         availability().mockResolvedValue('unknown');
         vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockResolvedValue(nouveauDdoc());
@@ -947,9 +924,8 @@ describe('CcaViewEditor', () => {
         availability().mockClear();
         confirmWithIndex().mockClear();
 
-        await saveWithFakeTimers();
-        expect(availability()).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(10_000);
+        await ve().handleSave();
+        await flush();
 
         expect(availability()).toHaveBeenCalledTimes(1);
         expect(confirmWithIndex()).not.toHaveBeenCalled();
@@ -1084,6 +1060,16 @@ describe('CcaViewEditor', () => {
 
       expect(callout()).toBeNull();
       expect(settings()).toBeNull();
+    });
+
+    it('no bottom bar for a selected Nouveau index; a view keeps it', async () => {
+      const bottom = () => sr().querySelector('.ve-bottom');
+      await setDdoc(nouveauDdoc());
+      await select('nouveau', 'legacy');
+      expect(bottom()).toBeNull();
+
+      await select('views', 'all');
+      expect(bottom()).not.toBeNull();
     });
 
     it('the Nouveau layout modifier is on the editor area only for a selected Nouveau index outside raw mode', async () => {

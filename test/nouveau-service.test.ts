@@ -241,8 +241,20 @@ describe('NouveauService', () => {
       expect(await confirm()).toBe('disabled');
     });
 
-    it('404 "Index does not exist" (just saved, not yet opened by Nouveau) → unknown', async () => {
+    it('404 "Index does not exist" (the Nouveau server answering for an index it has not opened) → available', async () => {
       routes = { _nouveau_info: 'infoIndexNotOpen' };
+      expect(await confirm()).toBe('available');
+    });
+
+    it('the same request with the Nouveau server stopped (500) → unreachable', async () => {
+      routes = { _nouveau_info: 'infoUnreachable' };
+      expect(await confirm()).toBe('unreachable');
+    });
+
+    it('404 with a reason other than the two known ones → unknown', async () => {
+      routes = {
+        _nouveau_info: () => jsonResponse({ error: 'not_found', reason: 'index does not exist' }, 404),
+      };
       expect(await confirm()).toBe('unknown');
     });
 

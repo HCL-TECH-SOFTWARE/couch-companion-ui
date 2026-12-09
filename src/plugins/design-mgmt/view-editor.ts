@@ -71,14 +71,6 @@ const NOUVEAU_WARNINGS: Partial<Record<NouveauState | 'checking', string>> = {
 /** `unknown` for a server admin: the probe itself failed, so access isn't the cause (#101). */
 const NOUVEAU_UNKNOWN_ADMIN = "Couldn't check whether Nouveau is enabled. These indexes are kept either way.";
 
-/**
- * A non-admin's just-saved index answers 404 "Index does not exist" until the Nouveau server
- * opens it a few seconds later, so a post-save `unknown` is confirmed again: this many attempts
- * in all, this far apart (#101).
- */
-const NOUVEAU_RECONFIRM_ATTEMPTS = 4;
-const NOUVEAU_RECONFIRM_DELAY_MS = 1500;
-
 const REDUCE_NONE = '__none__' as const;
 const REDUCE_CUSTOM = '__custom__' as const;
 
@@ -163,7 +155,7 @@ export class CcaViewEditor extends CcaElement {
   @state() private diffSnapshot = '';
   /** Whether this server can build and query Nouveau indexes; `checking` until the first answer (#101). */
   @state() private nouveauState: NouveauState | 'checking' = 'checking';
-  /** While a {@link refreshNouveauState} runs: "Check again" is disabled and reads "Checking…". */
+  /** While a {@link refreshNouveauState} runs: "Check again" reads "Checking…" and is aria-busy. */
   @state() private _nouveauChecking = false;
   /** Bumped by every {@link refreshNouveauState}; only the latest call may assign its answer. */
   private _nouveauSeq = 0;
@@ -240,9 +232,8 @@ export class CcaViewEditor extends CcaElement {
    * older answer can't overwrite a newer one.
    *
    * @param opts.refresh - skip the service's cache
-   * @returns whether this call was still the latest when it settled, i.e. its answer was assigned
    */
-  private async refreshNouveauState(opts?: { refresh?: boolean }): Promise<boolean> {
+  private async refreshNouveauState(opts?: { refresh?: boolean }): Promise<void> {
     const seq = ++this._nouveauSeq;
     this._nouveauChecking = true;
     try {
@@ -252,9 +243,7 @@ export class CcaViewEditor extends CcaElement {
       if (state === 'unknown' && !this.isAdmin && savedIndex !== undefined) {
         state = await nouveau.confirmWithIndex(this.dbName, this.ddocId, savedIndex);
       }
-      if (seq !== this._nouveauSeq) return false;
-      this.nouveauState = state;
-      return true;
+      if (seq === this._nouveauSeq) this.nouveauState = state;
     } finally {
       if (seq === this._nouveauSeq) this._nouveauChecking = false;
     }
@@ -263,27 +252,6 @@ export class CcaViewEditor extends CcaElement {
   /** The first Nouveau index of the saved ddoc: the one a non-admin's confirm asks about. */
   private _savedNouveauIndex(): string | undefined {
     return listSections(this._savedDdoc).find((s) => s.section === 'nouveau')?.fns[0];
-  }
-
-  /**
-   * After a successful save, when the state is `unknown`: refresh it, so a non-admin who just
-   * saved their first index learns whether it works. That index answers 404 "Index does not
-   * exist" for a few seconds, so while a non-admin's saved index still answers `unknown`, confirm
-   * again, up to {@link NOUVEAU_RECONFIRM_ATTEMPTS} attempts in all,
-   * {@link NOUVEAU_RECONFIRM_DELAY_MS} apart. Stops early on any other answer, once the editor is
-   * disconnected, or when a newer refresh ("Check again", another save) has started.
-   */
-  private async reconfirmNouveauAfterSave(): Promise<void> {
-    if (this.nouveauState !== 'unknown') return;
-    for (let attempt = 1; ; attempt++) {
-      if (!(await this.refreshNouveauState())) return;
-      const confirmable =
-        this.nouveauState === 'unknown' && !this.isAdmin && this._savedNouveauIndex() !== undefined;
-      if (!confirmable || attempt >= NOUVEAU_RECONFIRM_ATTEMPTS) return;
-      const seq = this._nouveauSeq;
-      await new Promise((resolve) => setTimeout(resolve, NOUVEAU_RECONFIRM_DELAY_MS));
-      if (!this.isConnected || seq !== this._nouveauSeq) return;
-    }
   }
 
   private _beforeUnload = (e: BeforeUnloadEvent) => {
@@ -1027,10 +995,11 @@ export class CcaViewEditor extends CcaElement {
       this.saveError = { title, ...parsed, errorDetail: detailedError };
       toast('Save failed - see error details below', 'error');
     }
-    // Outside the try and not awaited: a slow re-confirm must not hold the save, and a failure
-    // in it is not a failed save.
-    if (saved) {
-      void this.reconfirmNouveauAfterSave().catch((error) =>
+    // A non-admin who just saved their first index can now learn whether Nouveau answers. Outside
+    // the try and not awaited: a slow check must not hold the save, and a failure in it is not a
+    // failed save.
+    if (saved && this.nouveauState === 'unknown') {
+      void this.refreshNouveauState().catch((error) =>
         log.warn('Could not re-check Nouveau after saving', error instanceof Error ? error : { error })
       );
     }
@@ -1412,7 +1381,7 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
           type="button"
           class="ve-nouveau-recheck"
           data-role="nouveau-recheck"
-          ?disabled=${this._nouveauChecking}
+          aria-busy=${this._nouveauChecking ? 'true' : nothing}
           @click=${() => void this.refreshNouveauState({ refresh: true })}
         >
           ${this._nouveauChecking ? 'Checking…' : 'Check again'}
@@ -1938,9 +1907,11 @@ ${this.tokenPrompt.render()}
           cursor: pointer;
           text-decoration: underline;
         }
-        .ve-nouveau-recheck:disabled {
+        /* Busy but still clickable: a request that never settles must not lock it, and the
+         * sequence guard makes a repeated click safe. */
+        .ve-nouveau-recheck[aria-busy='true'] {
           color: var(--wa-color-text-quiet);
-          cursor: default;
+          cursor: progress;
           text-decoration: none;
         }
         /* The settings panel shrinks and scrolls inside the fixed-height column instead of being
@@ -2267,11 +2238,13 @@ ${this.tokenPrompt.render()}
           <!-- Save-error panel -->
           ${this._renderSaveErrorPanel()}
 
-          <!-- Bottom bar -->
-          <div class="ve-bottom">
-            <span class="ve-spacer"></span>
-            ${isView && !this.rawMode ? this._renderReduceControls() : html`<span class="ve-spacer"></span>`}
-          </div>
+          <!-- Bottom bar: view controls only, so none for a Nouveau index (#101) -->
+          ${nouveauLayout
+            ? nothing
+            : html`<div class="ve-bottom">
+                <span class="ve-spacer"></span>
+                ${isView && !this.rawMode ? this._renderReduceControls() : html`<span class="ve-spacer"></span>`}
+              </div>`}
         </div>
       </wa-split-panel>
 

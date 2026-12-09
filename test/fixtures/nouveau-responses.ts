@@ -138,9 +138,11 @@ export const NOUVEAU_FIXTURES: Record<
     body: { error: 'not_found', reason: 'missing' },
   },
 
-  // GET /{db}/{ddoc}/_nouveau_info/{index}, captured on 3.5.3: a just-saved
-  // index before the Nouveau server opens it. It answers 200 a few seconds
-  // later.
+  // GET /{db}/{ddoc}/_nouveau_info/{index}, captured on 3.5.3: a saved index the
+  // Nouveau server hasn't opened yet (no query or background build since the
+  // save). It lasts until something opens the index. Answered by the Nouveau
+  // server itself: with Nouveau stopped the same request is a 500 (see
+  // infoUnreachable).
   infoIndexNotOpen: {
     status: 404,
     body: { error: 'not_found', reason: 'Index does not exist' },
