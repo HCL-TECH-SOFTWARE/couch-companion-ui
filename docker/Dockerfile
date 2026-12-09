@@ -24,7 +24,7 @@
 # first-run setup are all inherited, so anything that knows how to run
 # `couchdb:latest` already knows how to run this. One directory differs.
 
-FROM couchdb:3.5.3-nouveau
+FROM couchdb:3.5.3
 
 ARG VERSION=0.0.0-dev
 # `source` is not decoration. It is the label GHCR reads to link the published
