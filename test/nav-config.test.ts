@@ -25,9 +25,12 @@
  * and everything else still applies.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NavItem } from '../src/types/plugin';
-import { applyNavConfig } from '../src/services/nav-config';
+import { applyNavConfig, NavConfigService } from '../src/services/nav-config';
+import { Logger, Level } from '../src/services/log-service';
+import { getContext } from '../src/context';
+import { jsonResponse } from './helpers/response';
 
 // Deliberately not in order: the merge owns the sort.
 const DEFAULTS: NavItem[] = [
@@ -174,5 +177,116 @@ describe('applyNavConfig', () => {
       expect(item(r, 'databases').label).toBe('DBs');
       expect(r.warnings).toEqual([expect.stringMatching(/item "databases": unknown key "icon"/)]);
     });
+  });
+});
+
+describe('NavConfigService', () => {
+  let warn: ReturnType<typeof vi.fn>;
+  let savedWarn: (typeof Logger.logTarget)[typeof Level.WARN];
+
+  beforeEach(() => {
+    savedWarn = Logger.logTarget[Level.WARN];
+    warn = vi.fn();
+    Logger.logTarget[Level.WARN] = warn;
+  });
+
+  afterEach(() => {
+    Logger.logTarget[Level.WARN] = savedWarn;
+    vi.useRealTimers();
+  });
+
+  const serve = (response: Response) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(response);
+  };
+  const warned = (pattern: RegExp) => expect(warn).toHaveBeenCalledWith(expect.stringMatching(pattern));
+
+  describe('load', () => {
+    it('fetches <base>nav-config.json, bypassing the HTTP cache, and returns the parsed file', async () => {
+      const file = { version: 1, items: { topology: { disabled: true } } };
+      serve(jsonResponse(file));
+      await expect(new NavConfigService('/base/', 2000).load()).resolves.toEqual(file);
+      expect(fetch).toHaveBeenCalledWith(
+        '/base/nav-config.json',
+        expect.objectContaining({ cache: 'no-cache', signal: expect.any(AbortSignal) }),
+      );
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('resolves the file against the app base URL by default', async () => {
+      serve(jsonResponse({ version: 1, items: {} }));
+      await new NavConfigService().load();
+      expect(fetch).toHaveBeenCalledWith(`${import.meta.env.BASE_URL}nav-config.json`, expect.anything());
+    });
+
+    it('gives no file, with a warning, when the server answers 404', async () => {
+      serve(jsonResponse({}, 404));
+      await expect(new NavConfigService('/base/', 2000).load()).resolves.toBeUndefined();
+      warned(/^\[nav-config\] could not load \/base\/nav-config\.json: HTTP 404\. Using the default menu\.$/);
+    });
+
+    it('gives no file, with a warning, when the request fails', async () => {
+      globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      await expect(new NavConfigService('/base/', 2000).load()).resolves.toBeUndefined();
+      warned(/could not load \/base\/nav-config\.json: Failed to fetch/);
+    });
+
+    it('gives up after the timeout, with a warning, when the server never answers', async () => {
+      vi.useFakeTimers();
+      globalThis.fetch = vi.fn(
+        (_url: unknown, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal!.addEventListener('abort', () =>
+              reject(new DOMException('The operation was aborted.', 'AbortError')),
+            );
+          }),
+      ) as unknown as typeof fetch;
+      const loading = new NavConfigService('/base/', 2000).load();
+
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+
+      await expect(loading).resolves.toBeUndefined();
+      warned(/could not load \/base\/nav-config\.json: no answer within 2000 ms/);
+    });
+
+    it('gives no file, with a warning, when the body is not JSON', async () => {
+      serve(jsonResponse('{not json'));
+      await expect(new NavConfigService('/base/', 2000).load()).resolves.toBeUndefined();
+      warned(/\/base\/nav-config\.json is not valid JSON/);
+    });
+
+    // Static hosts often answer any unknown path with index.html and a 200.
+    it('gives no file, with a warning, when a host serves index.html in its place', async () => {
+      serve(
+        new Response('<!DOCTYPE html><html></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      );
+      await expect(new NavConfigService('/base/', 2000).load()).resolves.toBeUndefined();
+      warned(/is not valid JSON/);
+    });
+
+    it('fetches the file only once, however often it is asked', async () => {
+      serve(jsonResponse({ version: 1, items: {} }));
+      const service = new NavConfigService('/base/', 2000);
+      await Promise.all([service.load(), service.load()]);
+      await service.load();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('resolve', () => {
+    it('applies the file to the defaults and logs each merge warning with the [nav-config] prefix', async () => {
+      serve(jsonResponse({ version: 1, items: { nope: {}, topology: { label: 'Map' } } }));
+      const items = await new NavConfigService('/base/', 2000).resolve(DEFAULTS);
+      expect(items.find((i) => i.id === 'topology')!.label).toBe('Map');
+      warned(/^\[nav-config\] unknown item id "nope"/);
+    });
+  });
+
+  it('is on the app context', () => {
+    expect(getContext().navConfig).toBeInstanceOf(NavConfigService);
   });
 });

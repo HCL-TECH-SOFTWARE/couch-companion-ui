@@ -18,6 +18,17 @@
  */
 
 import type { NavItem, ResolvedNavItem } from '../types/plugin.js';
+import { getLogger } from './log-service.js';
+
+const log = getLogger('nav-config');
+
+/** Served next to `index.html`; in the source tree it is `public/nav-config.json`. */
+export const NAV_CONFIG_FILE = 'nav-config.json';
+/**
+ * How long startup waits for the file. The shell resolves its first route only after the nav is
+ * ready, so this bounds how long a hanging request can hold up the whole app, not just the menu.
+ */
+export const NAV_CONFIG_TIMEOUT_MS = 2000;
 
 /** The only `version` of the `nav-config.json` format so far. */
 const FORMAT_VERSION = 1;
@@ -108,4 +119,77 @@ export function applyNavConfig(defaults: readonly NavItem[], config: unknown): N
     else applyEntry(item, entry, warnings);
   }
   return result();
+}
+
+/** Logs why there is no usable file and stands for "no file" in its place. */
+function noFile(reason: string): undefined {
+  log.warn(`${reason}. Using the default menu.`);
+  return undefined;
+}
+
+/**
+ * Loads the operator's `nav-config.json` (#102) and applies it to the nav items.
+ *
+ * A plain `fetch`, not `ApiClient`: the file sits next to `index.html`, which in SPA mode is a
+ * different origin from CouchDB. Nothing here can reject or stall startup past the timeout — every
+ * failure is logged and becomes "no file", which means the default menu.
+ */
+export class NavConfigService {
+  private readonly baseUrl: string;
+  private readonly timeoutMs: number;
+  private pending?: Promise<unknown>;
+
+  /**
+   * @param baseUrl - prefix for the file's URL; Vite's base is `'./'`, so by default the file is
+   *   resolved against the page, which is right for the container, `/_utils/` and SPA installs
+   * @param timeoutMs - how long to wait for the whole response, body included
+   */
+  constructor(baseUrl: string = import.meta.env.BASE_URL, timeoutMs: number = NAV_CONFIG_TIMEOUT_MS) {
+    this.baseUrl = baseUrl;
+    this.timeoutMs = timeoutMs;
+  }
+
+  /**
+   * Starts the fetch on first call and hands every caller the same result. Never rejects.
+   * @returns the parsed file, or `undefined` when there is no usable file (already logged)
+   */
+  load(): Promise<unknown> {
+    this.pending ??= this.fetchFile();
+    return this.pending;
+  }
+
+  /**
+   * Applies the file to `defaults` and logs each part of it that could not be used.
+   * @param defaults - every nav item the app knows
+   */
+  async resolve(defaults: readonly NavItem[]): Promise<ResolvedNavItem[]> {
+    const { items, warnings } = applyNavConfig(defaults, await this.load());
+    for (const warning of warnings) log.warn(warning);
+    return items;
+  }
+
+  private async fetchFile(): Promise<unknown> {
+    const url = `${this.baseUrl}${NAV_CONFIG_FILE}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      // no-cache revalidates rather than skipping the cache, so an edit shows on the next reload.
+      const resp = await fetch(url, { cache: 'no-cache', signal: controller.signal });
+      if (!resp.ok) return noFile(`could not load ${url}: HTTP ${resp.status}`);
+      const text = await resp.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return noFile(`${url} is not valid JSON`);
+      }
+    } catch (err) {
+      if (controller.signal.aborted) {
+        return noFile(`could not load ${url}: no answer within ${this.timeoutMs} ms`);
+      }
+      return noFile(`could not load ${url}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      // Cleared only once the body is read, so a response that stalls mid-body also times out.
+      clearTimeout(timer);
+    }
+  }
 }
