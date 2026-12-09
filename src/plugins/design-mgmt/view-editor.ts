@@ -228,10 +228,10 @@ export class CcaViewEditor extends CcaElement {
   }
 
   /**
- * The tab's code field when it is one of the selected section's `codeFields`, else `undefined`.
- * It is also `undefined` on the Test tab, so reads and writes fall back to the section's default
- * field (`map` for views).
- */
+   * The tab's code field when it is one of the selected section's `codeFields`, else `undefined`.
+   * It is also `undefined` on the Test tab, so reads and writes fall back to the section's default
+   * field (`map` for views).
+   */
   private _codeField(): CodeField | undefined {
     if (!this.selectedSection) return undefined;
     const { shape } = sectionSpec(this.selectedSection);
