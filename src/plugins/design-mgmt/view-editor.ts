@@ -52,6 +52,7 @@ import {
   type SectionId
 } from './ddoc-sections.js';
 import { applyNouveauSettings, type NouveauIndexEntry, type NouveauSettingsChange } from './nouveau-settings.js';
+import { NOUVEAU_INDEX_DECLARATIONS } from './nouveau-index-declarations.js';
 import '../../components/cca-monaco-editor.js';
 import WaCheckbox from '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import WaSwitch from '@awesome.me/webawesome/dist/components/switch/switch.js';
@@ -1350,6 +1351,7 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
     const isView = this.selectedSection === 'views';
     const isMapTab = this.activeTab === 'map';
 
+    // Gives Monaco index() completion and signature help in Nouveau index functions only (#101).
     return html`
       ${this._renderNouveauWarning()}
       <cca-monaco-editor
@@ -1359,6 +1361,7 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
         .diffMode=${this.diffMode && !this.rawMode}
         .originalValue=${this.diffSnapshot}
         .completionProvider=${this.completionProvider}
+        .jsDeclarations=${this.selectedSection === 'nouveau' && !this.rawMode ? NOUVEAU_INDEX_DECLARATIONS : undefined}
         .readOnly=${!this.canWriteDb}
         @change=${this.handleEditorChange}
       ></cca-monaco-editor>
