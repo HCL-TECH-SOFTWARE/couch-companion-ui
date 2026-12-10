@@ -20,22 +20,23 @@
 /** Ambient declarations for a Nouveau index function, handed to Monaco's JavaScript service while one is open (#101). */
 export const NOUVEAU_INDEX_DECLARATIONS = `/** Options for one field of a Nouveau index. */
 interface NouveauIndexOptions {
-  /** true returns the value in search results. Default false. */
+  /** true returns the value in search results. Default false. 'stored' fields are always returned. */
   store?: boolean;
 }
 
 /**
  * Adds a field to this document's entry in the Nouveau index.
  * A field keeps the type of its first call; a different type later stops the index from building.
+ * If a call throws (a wrong value type, a name starting with '_'), the whole document is left out of the index.
  * @param type How the field is indexed: 'text' is analyzed for full-text search; 'string' is one unanalyzed token, for sorting and faceting; 'double' is a number, for sorting and range queries; 'stored' is only returned in results, not searchable.
- * @param name The field name used in queries. A field named 'default' needs no prefix.
- * @param value The value to index: a string, number or boolean.
- * @param options { store: true } also returns the value in search results.
+ * @param name The field name used in queries. A field named 'default' needs no prefix; names must not start with '_'.
+ * @param value A string for 'text' and 'string', a number for 'double', either for 'stored'. Anything else, undefined included, leaves the whole document out of the index.
+ * @param options Set store: true to also return the value in search results.
  */
 declare function index(
   type: 'text' | 'string' | 'double' | 'stored',
   name: string,
-  value: string | number | boolean,
+  value: string | number,
   options?: NouveauIndexOptions
 ): void;
 `;

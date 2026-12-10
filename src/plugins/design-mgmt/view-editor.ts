@@ -1347,11 +1347,18 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
     `;
   }
 
+  /**
+   * A Nouveau index function is open in the code editor (not raw JSON): the editor gets the
+   * Nouveau layout and Monaco gets the `index()` declarations (#101).
+   */
+  private get _editingNouveauFunction(): boolean {
+    return this.selectedSection === 'nouveau' && !this.rawMode;
+  }
+
   private _renderMonacoEditor() {
     const isView = this.selectedSection === 'views';
     const isMapTab = this.activeTab === 'map';
 
-    // Gives Monaco index() completion and signature help in Nouveau index functions only (#101).
     return html`
       ${this._renderNouveauWarning()}
       <cca-monaco-editor
@@ -1361,7 +1368,7 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
         .diffMode=${this.diffMode && !this.rawMode}
         .originalValue=${this.diffSnapshot}
         .completionProvider=${this.completionProvider}
-        .jsDeclarations=${this.selectedSection === 'nouveau' && !this.rawMode ? NOUVEAU_INDEX_DECLARATIONS : undefined}
+        .jsDeclarations=${this._editingNouveauFunction ? NOUVEAU_INDEX_DECLARATIONS : undefined}
         .readOnly=${!this.canWriteDb}
         @change=${this.handleEditorChange}
       ></cca-monaco-editor>
@@ -1496,8 +1503,7 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
     const sections = this.getSections();
     const isView = this.selectedSection === 'views';
     const isMapTab = this.activeTab === 'map';
-    /** Monaco plus the settings panel share the column (#101). */
-    const nouveauLayout = this.selectedSection === 'nouveau' && !this.rawMode;
+    const nouveauLayout = this._editingNouveauFunction;
 
     // ── Non-JS design docs: minimal layout (header + editor only) ──────────
     if (!this.isJS) {

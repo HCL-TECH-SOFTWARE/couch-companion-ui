@@ -58,6 +58,10 @@ describe('NOUVEAU_INDEX_DECLARATIONS (#101)', () => {
     expect(ts.displayPartsToString(item.parameters[0].displayParts)).toBe(
       'type: "text" | "string" | "double" | "stored"'
     );
+    expect(ts.displayPartsToString(item.parameters[2].displayParts)).toBe('value: string | number');
+    expect(ts.displayPartsToString(item.parameters[3].documentation)).toBe(
+      'Set store: true to also return the value in search results.'
+    );
   });
 
   it('is a valid declaration file', () => {

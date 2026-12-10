@@ -488,6 +488,14 @@ describe('cca-monaco-editor — completion provider survives the mount (#23)', (
     expect(liveCompletions()[0].language).toBe('json');
   });
 
+  it('registers nothing for a provider handed over while out of the DOM', async () => {
+    const el = await mount({ value: 'a' });
+    el.remove();
+    el.completionProvider = provider;
+    await el.updateComplete;
+    expect(liveCompletions()).toHaveLength(0);
+  });
+
   it('disposes the registration when the element leaves the DOM', async () => {
     const el = await mount({ value: 'a', completionProvider: provider });
 
@@ -546,13 +554,20 @@ describe('cca-monaco-editor — jsDeclarations (#101)', () => {
     expect(liveExtraLibs()).toHaveLength(0);
   });
 
+  it('registers nothing for declarations handed over while out of the DOM', async () => {
+    const el = await mount({ value: 'a' });
+    el.remove();
+    el.jsDeclarations = decl;
+    await el.updateComplete;
+    expect(liveExtraLibs()).toHaveLength(0);
+  });
+
   it('gives every registration its own .d.ts path', async () => {
     const el = await mount({ value: 'a', jsDeclarations: decl });
     el.jsDeclarations = 'declare const x: number;';
     await el.updateComplete;
-    // A mount may register more than once (build, then the first updated()), so no exact count.
     const paths = monacoState.extraLibs.map((l) => l.filePath);
-    expect(paths.length).toBeGreaterThanOrEqual(2);
+    expect(paths).toHaveLength(2);
     for (const path of paths) expect(path).toMatch(/^ts:.+\.d\.ts$/);
     expect(new Set(paths).size).toBe(paths.length);
   });

@@ -465,7 +465,7 @@ export class CcaMonacoEditor extends LitElement {
   private _registerCompletionProvider() {
     this._completionDisposable?.dispose();
     this._completionDisposable = undefined;
-    if (!this.completionProvider) return;
+    if (!this.completionProvider || !(this.editor || this.diffEditor)) return;
 
     this._completionDisposable = monaco.languages.registerCompletionItemProvider(
       this.language,
@@ -473,11 +473,16 @@ export class CcaMonacoEditor extends LitElement {
     );
   }
 
-  /** Hands the current `jsDeclarations` to Monaco's JavaScript service, replacing any earlier ones. */
+  /**
+   * Hands the current `jsDeclarations` to Monaco's JavaScript service, replacing any earlier ones.
+   *
+   * Lives exactly as long as a built editor: re-registered by every build and on change, disposed
+   * by `_teardown()`; a change while no editor is built (e.g. after disconnect) registers nothing.
+   */
   private _registerJsDeclarations() {
     this._jsDeclarationsDisposable?.dispose();
     this._jsDeclarationsDisposable = undefined;
-    if (!this.jsDeclarations) return;
+    if (!this.jsDeclarations || !(this.editor || this.diffEditor)) return;
 
     this._jsDeclarationsDisposable = javascriptDefaults.addExtraLib(
       this.jsDeclarations,
@@ -513,9 +518,9 @@ export class CcaMonacoEditor extends LitElement {
    * `updated()`. Asking "is the editor `diffMode` calls for already up?" has no such blind
    * spot, and cannot be fooled by however Lit chooses to report the change.
    *
-   * The `ResizeObserver` and the completion provider are (re)created here rather than once at
-   * mount because `_teardown()` destroys them: leaving them behind is what disposed the view
-   * editor's completion provider on every mount and never registered it again.
+   * The `ResizeObserver`, the completion provider and the `jsDeclarations` are (re)created here
+   * rather than once at mount because `_teardown()` destroys them: leaving them behind is what
+   * disposed the view editor's completion provider on every mount and never registered it again.
    *
    * @returns true when it (re)built — the caller can then skip reconciling properties, since a
    *   fresh editor already reflects all of them.
