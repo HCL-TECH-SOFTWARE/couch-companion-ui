@@ -30,6 +30,7 @@ import { CouchCompanionStore } from './services/git/couchcompanion-store.js';
 import { GitCredentialStore, type CouchTokenIo } from './services/git/git-credential-store.js';
 import { UsersService } from './services/users-service.js';
 import { BannerAdminService } from './services/banner-admin-service.js';
+import { NavConfigService } from './services/nav-config.js';
 import { ServerDashboardService } from './services/server-dashboard-service';
 import { getRouter } from './customEventRouter.js';
 import { ConfigService } from './services/config-service.js';
@@ -65,6 +66,8 @@ export interface AppContext {
   membership: MembershipService;
   /** Reads the live `/_utils` Content-Security-Policy and writes its replacement (#34). */
   csp: CspService;
+  /** The operator's `nav-config.json`: menu labels, order and hidden items (#102). */
+  navConfig: NavConfigService;
   deployment: Deployment;
   /**
    * The server every screen operates on. This deployment manages exactly one
@@ -123,6 +126,8 @@ const initContext = (): AppContext => {
   const config = new ConfigService(api);
   const membership = new MembershipService(api);
   const csp = new CspService(api, config);
+  // Does nothing until cca-shell first calls load(), so building a context never fetches.
+  const navConfig = new NavConfigService();
   const idp = new IdpService(api, couchCompanionStore, config);
   const gitCredentials = new GitCredentialStore(couchTokenIo(couchCompanionStore));
   const designMgmt = new DesignMgmtService(api, couchCompanionStore, gitCredentials);
@@ -154,6 +159,7 @@ const initContext = (): AppContext => {
     config,
     membership,
     csp,
+    navConfig,
     deployment: { mode: "spa", baseUrl: "" },
     // Defined as a getter, not a data property: there is one server and no way
     // to pick another, so an accidental write must not take hold.

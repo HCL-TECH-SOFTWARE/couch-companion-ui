@@ -29,6 +29,9 @@ export interface PluginRegistration {
  * The complete, build-time plugin registry. Replaces the backend's
  * GET /api/plugins/manifests (spec D7). Route/nav data vendored from
  * couch-companion's pluginManifests.json on 2026-08-05.
+ *
+ * The nav item `id`s are this repo's own addition (#102): `nav-config.json` keys on them, so they
+ * must survive any re-vendoring unchanged. test/nav-items.test.ts pins them.
  */
 export const PLUGIN_REGISTRY: PluginRegistration[] = [
   {
@@ -72,6 +75,7 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "databases",
           "label": "Databases",
           "path": "/databases/$all",
           "icon": "database",
@@ -99,6 +103,7 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "topology",
           "label": "Topology",
           "path": "/topology",
           "icon": "circle-nodes",
@@ -134,12 +139,14 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "design-docs",
           "label": "Design Docs",
           "path": "/design-docs/$all",
           "icon": "pen-nib",
           "order": 8
         },
         {
+          "id": "version-control",
           "label": "Version Control",
           "path": "/version-control",
           "icon": "code-branch",
@@ -174,6 +181,7 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "identity-providers",
           "label": "Identity Providers",
           "path": "/idp",
           "icon": "user-shield",
@@ -201,6 +209,7 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "users",
           "label": "Users",
           "path": "/users/$all",
           "icon": "users",
@@ -223,6 +232,7 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "banners",
           "label": "Banners",
           "path": "/banners",
           "icon": "bullhorn",
@@ -262,6 +272,7 @@ export const PLUGIN_REGISTRY: PluginRegistration[] = [
       ],
       "nav_items": [
         {
+          "id": "replication",
           "label": "Replication",
           "path": "/replications/$all",
           "icon": "rotate",

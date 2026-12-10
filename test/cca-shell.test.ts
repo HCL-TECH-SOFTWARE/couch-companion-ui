@@ -24,6 +24,8 @@ import type { AppContext } from "../src/context";
 import * as oidc from "../src/services/oidc-service";
 import { Logger, Level } from "../src/services/log-service";
 import { PluginLoader } from "../src/services/plugin-loader";
+import { NavConfigService } from "../src/services/nav-config";
+import { PLUGIN_REGISTRY } from "../src/plugin-registry";
 import type { Banner } from "../src/types/api";
 import type { NavItem } from "../src/types/plugin";
 
@@ -135,6 +137,8 @@ describe("cca-shell", () => {
       "ensureComponentLoaded",
     ).mockResolvedValue();
     vi.spyOn(getContext().bannerAdmin, "getActiveBanner").mockResolvedValue({});
+    // No nav-config.json: the default menu. Tests that need a file override this.
+    vi.spyOn(ctx.navConfig, "load").mockResolvedValue(undefined);
     el = getEl();
     await updated(el);
   });
@@ -142,6 +146,158 @@ describe("cca-shell", () => {
   afterEach(() => {
     el.remove();
     vi.restoreAllMocks();
+  });
+
+  // #102: the menu and the header title come from the same customised list.
+  describe("nav-config", () => {
+    const loadPlugins = async () => {
+      await (el as unknown as { loadPlugins(): Promise<void> }).loadPlugins();
+      await updated(el);
+    };
+    const nav = () => requireShadowRoot(el).querySelector("cca-nav") as any;
+    const navItem = (id: string) =>
+      nav().navItems.find((i: { id: string }) => i.id === id);
+    const header = () => requireShadowRoot(el).querySelector("cca-header") as any;
+    const goTo = async (path: string) => {
+      ctx.router.navigate(path);
+      ctx.router.resolve();
+      await updated(el);
+    };
+    const addActiveTasksRoute = () =>
+      ctx.router.addRoute({
+        path: "/active-tasks/:serverId",
+        component: "cca-active-tasks",
+        label: "server-mgmt",
+      });
+
+    // The first route waits for nav-config.json; until it is in, the page must not flash the
+    // not-found card for a path that does exist.
+    it("shows no not-found page while nav-config is still loading", async () => {
+      let release!: (config: unknown) => void;
+      vi.mocked(ctx.navConfig.load).mockReturnValue(
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+      );
+      ctx.router.addRoute({
+        path: "/configuration/:serverId",
+        component: "cca-config",
+        label: "config",
+      });
+      window.location.hash = "#/configuration/x";
+      // Let that hashchange land before the new shell subscribes to the router.
+      await new Promise((r) => setTimeout(r, 0));
+      sessionStorage.setItem(
+        "cca_user",
+        JSON.stringify({ name: "kai", roles: ["_admin"], companionServer: "http://couch.local" }),
+      );
+
+      const shell = getEl();
+      try {
+        await updated(shell);
+        await new Promise((r) => setTimeout(r, 0));
+        const main = () => requireShadowRoot(shell).querySelector("main")!;
+        expect(main().querySelector("cca-not-found")).toBeNull();
+
+        release(undefined);
+        await vi.waitFor(() => {
+          expect(main().querySelector("cca-config")).not.toBeNull();
+        });
+      } finally {
+        shell.remove();
+        sessionStorage.clear();
+      }
+    });
+
+    it("passes the core items to cca-nav", async () => {
+      await loadPlugins();
+      const ids = nav().navItems.map((i: { id: string }) => i.id);
+      expect(ids).toEqual(
+        expect.arrayContaining(["setup", "active-tasks", "configuration"]),
+      );
+    });
+
+    it("titles Active Tasks with its label rather than its plugin name, without a config", async () => {
+      addActiveTasksRoute();
+      await loadPlugins();
+      await goTo("/active-tasks/x");
+      expect(header().pageTitle).toBe("Active Tasks");
+    });
+
+    it("uses a renamed label in the nav and in the header", async () => {
+      vi.mocked(ctx.navConfig.load).mockResolvedValue({
+        version: 1,
+        items: { "active-tasks": { label: "Jobs" } },
+      });
+      addActiveTasksRoute();
+      await loadPlugins();
+      await goTo("/active-tasks/x");
+      expect(navItem("active-tasks").label).toBe("Jobs");
+      expect(header().pageTitle).toBe("Jobs");
+    });
+
+    it("keeps a disabled item's page reachable by URL and titled", async () => {
+      vi.mocked(ctx.navConfig.load).mockResolvedValue({
+        version: 1,
+        items: { configuration: { disabled: true } },
+      });
+      ctx.router.addRoute({
+        path: "/configuration/:serverId",
+        component: "cca-config",
+        label: "config",
+      });
+      await loadPlugins();
+      await goTo("/configuration/x");
+      expect(navItem("configuration").disabled).toBe(true);
+      expect(requireShadowRoot(el).querySelector("main > cca-config")).not.toBeNull();
+      expect(header().pageTitle).toBe("Configuration");
+    });
+
+    // A real NavConfigService with a 50 ms timeout, so the whole path from fetch to menu runs.
+    it.each([
+      {
+        failure: "cannot be fetched",
+        fetch: () => Promise.reject(new TypeError("Failed to fetch")),
+        warning: /^\[nav-config\] could not load \/nav-config\.json: Failed to fetch/,
+      },
+      {
+        failure: "never answers",
+        fetch: (_url: unknown, init: RequestInit) =>
+          new Promise<Response>((_resolve, reject) => {
+            init.signal!.addEventListener("abort", () =>
+              reject(new DOMException("The operation was aborted.", "AbortError")),
+            );
+          }),
+        warning: /^\[nav-config\] could not load \/nav-config\.json: no answer within 50 ms/,
+      },
+    ])("falls back to the default menu, in default order, when the file $failure", async ({ fetch, warning }) => {
+      const savedWarn = Logger.logTarget[Level.WARN];
+      const warn = vi.fn();
+      Logger.logTarget[Level.WARN] = warn;
+      try {
+        // Registry order, not menu order: the shell must sort.
+        vi.mocked(PluginLoader.prototype.getNavItems).mockReturnValue(
+          PLUGIN_REGISTRY.flatMap((r) => r.manifest.nav_items),
+        );
+        vi.mocked(ctx.navConfig.load).mockImplementation(() =>
+          new NavConfigService("/", 50).load(),
+        );
+        globalThis.fetch = vi.fn(fetch) as unknown as typeof globalThis.fetch;
+
+        await loadPlugins();
+
+        const items = nav().navItems as { id: string; disabled: boolean }[];
+        expect(items.map((i) => i.id)).toEqual([
+          "topology", "databases", "setup", "active-tasks", "configuration",
+          "design-docs", "version-control", "replication", "identity-providers",
+          "users", "banners",
+        ]);
+        expect(items.every((i) => i.disabled === false)).toBe(true);
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(warning));
+      } finally {
+        Logger.logTarget[Level.WARN] = savedWarn;
+      }
+    });
   });
 
   describe("rendering", () => {

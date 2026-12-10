@@ -109,6 +109,14 @@
       "rules": { "no-restricted-globals": "off" }
     },
     {
+      // The fourth sanctioned HTTP boundary — the app's own static nav-config.json only (#102).
+      // Not ApiClient: the file sits next to index.html, which in SPA mode is not CouchDB's
+      // origin, it is read before login, and a failure must fall back to the default menu rather
+      // than trigger the CouchDB logout. See NavConfigService.
+      "files": ["src/services/nav-config.ts"],
+      "rules": { "no-restricted-globals": "off" }
+    },
+    {
       // The logging facade every other module is required to use.
       "files": ["src/services/log-service.ts"],
       "rules": { "no-console": "off" }
