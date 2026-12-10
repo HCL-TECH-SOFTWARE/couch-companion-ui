@@ -35,6 +35,7 @@ import '../src/components/cca-header.js';
 import type { CcaHeader } from '../src/components/cca-header.js';
 import { GitHttpError } from '../src/services/git/git-http.js';
 import { NOUVEAU_INDEX_STUB } from '../src/plugins/design-mgmt/ddoc-sections.js';
+import { NOUVEAU_INDEX_DECLARATIONS } from '../src/plugins/design-mgmt/nouveau-index-declarations.js';
 import { resetNouveauCache, type NouveauState } from '../src/services/nouveau-service.js';
 import { NOUVEAU_FIXTURES } from './fixtures/nouveau-responses.js';
 import { jsonResponse, routedFetch } from './helpers/response.js';
@@ -588,6 +589,29 @@ describe('CcaViewEditor', () => {
         );
         expect(names, state).toEqual(['legacy', 'modern']);
       }
+    });
+
+    it('passes the declarations only while a Nouveau index is selected', async () => {
+      await setDdoc(nouveauDdoc());
+      await select('views', 'all');
+      expect(editor().jsDeclarations).toBeUndefined();
+      await select('nouveau', 'legacy');
+      expect(editor().jsDeclarations).toBe(NOUVEAU_INDEX_DECLARATIONS);
+      await select('nouveau', 'modern');
+      expect(editor().jsDeclarations).toBe(NOUVEAU_INDEX_DECLARATIONS);
+      await select('views', 'all');
+      expect(editor().jsDeclarations).toBeUndefined();
+    });
+
+    it('passes no declarations in raw JSON mode', async () => {
+      await setDdoc(nouveauDdoc());
+      await select('nouveau', 'legacy');
+      ve().rawMode = true;
+      await element.updateComplete;
+      expect(editor().jsDeclarations).toBeUndefined();
+      ve().rawMode = false;
+      await element.updateComplete;
+      expect(editor().jsDeclarations).toBe(NOUVEAU_INDEX_DECLARATIONS);
     });
 
     it('add menu includes "Nouveau index" for available, unreachable and unknown, not for disabled or checking', async () => {

@@ -58,6 +58,8 @@ const monacoState = vi.hoisted(() => ({
   editors: [] as Recorded[],
   diffEditors: [] as Recorded[],
   completions: [] as RecordedCompletion[],
+  /** Every `javascriptDefaults.addExtraLib()` call and its fate (#101). */
+  extraLibs: [] as Array<{ content: string; filePath?: string; disposed: boolean }>,
   /** Every `dispose()` of a diff editor or a model, in call order. */
   disposals: [] as Array<'diffEditor' | 'model'>,
   /** The component's `onDidChangeMarkers` listener, installed by its first editor build. */
@@ -79,6 +81,21 @@ const monacoState = vi.hoisted(() => ({
  * What they register is asserted in a real browser instead, by test/smoke/editor.ts.
  */
 vi.mock('../src/monaco-registrations.js', () => ({}));
+
+/** Monaco's JavaScript service, reduced to the one call the component makes on it (#101). */
+vi.mock('monaco-editor/languages/features/typescript/register', () => ({
+  javascriptDefaults: {
+    addExtraLib: (content: string, filePath?: string) => {
+      const rec = { content, filePath, disposed: false };
+      monacoState.extraLibs.push(rec);
+      return {
+        dispose() {
+          rec.disposed = true;
+        },
+      };
+    },
+  },
+}));
 
 /*
  * The specifier has to match the component's exactly: since #148 it imports `monaco-editor/editor`,
@@ -244,6 +261,9 @@ const liveDiffEditor = () => monacoState.diffEditors[monacoState.diffEditors.len
 /** Registrations Monaco would still consult — a disposed one contributes no completions. */
 const liveCompletions = () => monacoState.completions.filter((c) => !c.disposed);
 
+/** Extra libs Monaco's JavaScript service would still consult. */
+const liveExtraLibs = () => monacoState.extraLibs.filter((l) => !l.disposed);
+
 const liveResizeObservers = () =>
   RecordingResizeObserver.instances.filter((o) => !o.disconnected);
 
@@ -259,6 +279,7 @@ afterEach(() => {
   monacoState.editors.length = 0;
   monacoState.diffEditors.length = 0;
   monacoState.completions.length = 0;
+  monacoState.extraLibs.length = 0;
   monacoState.disposals.length = 0;
   monacoState.models.clear();
   monacoState.markers.clear();
@@ -467,12 +488,88 @@ describe('cca-monaco-editor — completion provider survives the mount (#23)', (
     expect(liveCompletions()[0].language).toBe('json');
   });
 
+  it('registers nothing for a provider handed over while out of the DOM', async () => {
+    const el = await mount({ value: 'a' });
+    el.remove();
+    el.completionProvider = provider;
+    await el.updateComplete;
+    expect(liveCompletions()).toHaveLength(0);
+  });
+
   it('disposes the registration when the element leaves the DOM', async () => {
     const el = await mount({ value: 'a', completionProvider: provider });
 
     el.remove();
 
     expect(liveCompletions()).toHaveLength(0);
+  });
+});
+
+describe('cca-monaco-editor — jsDeclarations (#101)', () => {
+  const decl = 'declare function index(type: string): void;';
+
+  it('adds nothing when no declarations are given', async () => {
+    await mount({ value: 'a' });
+    expect(monacoState.extraLibs).toHaveLength(0);
+  });
+
+  it('adds the declarations it was mounted with, and leaves them live', async () => {
+    await mount({ value: 'a', jsDeclarations: decl });
+    expect(liveExtraLibs().map((l) => l.content)).toEqual([decl]);
+  });
+
+  it('adds declarations handed over after mount', async () => {
+    const el = await mount({ value: 'a' });
+    el.jsDeclarations = decl;
+    await el.updateComplete;
+    expect(liveExtraLibs().map((l) => l.content)).toEqual([decl]);
+  });
+
+  it('replaces the declarations when they change', async () => {
+    const el = await mount({ value: 'a', jsDeclarations: decl });
+    el.jsDeclarations = 'declare const x: number;';
+    await el.updateComplete;
+    expect(liveExtraLibs().map((l) => l.content)).toEqual(['declare const x: number;']);
+  });
+
+  it('removes the declarations when set to undefined', async () => {
+    const el = await mount({ value: 'a', jsDeclarations: decl });
+    expect(liveExtraLibs()).toHaveLength(1);
+    el.jsDeclarations = undefined;
+    await el.updateComplete;
+    expect(liveExtraLibs()).toHaveLength(0);
+  });
+
+  it('keeps exactly one live declaration across a diffMode toggle', async () => {
+    const el = await mount({ value: 'a', jsDeclarations: decl });
+    el.diffMode = true;
+    await el.updateComplete;
+    expect(liveExtraLibs().map((l) => l.content)).toEqual([decl]);
+  });
+
+  it('removes the declarations when the element leaves the DOM', async () => {
+    const el = await mount({ value: 'a', jsDeclarations: decl });
+    expect(liveExtraLibs()).toHaveLength(1);
+    el.remove();
+    expect(liveExtraLibs()).toHaveLength(0);
+  });
+
+  it('registers nothing for declarations handed over while out of the DOM', async () => {
+    const el = await mount({ value: 'a' });
+    el.remove();
+    el.jsDeclarations = decl;
+    await el.updateComplete;
+    expect(liveExtraLibs()).toHaveLength(0);
+  });
+
+  it('gives every registration its own .d.ts path', async () => {
+    const el = await mount({ value: 'a', jsDeclarations: decl });
+    el.jsDeclarations = 'declare const x: number;';
+    await el.updateComplete;
+    const paths = monacoState.extraLibs.map((l) => l.filePath);
+    expect(paths).toHaveLength(2);
+    for (const path of paths) expect(path).toMatch(/^ts:.+\.d\.ts$/);
+    expect(new Set(paths).size).toBe(paths.length);
   });
 });
 
