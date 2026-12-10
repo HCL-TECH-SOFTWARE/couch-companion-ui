@@ -29,7 +29,6 @@
 const REQUIRED_NONEMPTY = [
   'CCA_E2E_GIT_TOKEN',
   'CCA_E2E_GIT_REPO',
-  'CCA_E2E_COUCH_URL',
 ] as const;
 
 /**
@@ -68,6 +67,56 @@ export interface E2eEnv {
   adminPassword: string;
 }
 
+/** The CouchDB-only slice of {@link E2eEnv} — what a suite needs when it never touches GitHub. */
+export type E2eCouchEnv = Pick<
+  E2eEnv,
+  | 'couchUrl'
+  | 'authMode'
+  | 'keycloakUrl'
+  | 'keycloakRealm'
+  | 'keycloakClientId'
+  | 'adminUser'
+  | 'adminPassword'
+>;
+
+const isBlank = (name: string): boolean => (process.env[name] ?? '').trim() === '';
+
+/**
+ * The first CouchDB variable that is missing, or `null`: `CCA_E2E_COUCH_URL` non-blank, and in
+ * basic mode the admin account too (see {@link missingVar} for why basic has no defaults).
+ * The single home of the CouchDB rules — {@link missingVar} reuses it.
+ */
+export function missingCouchVar(): string | null {
+  if (isBlank('CCA_E2E_COUCH_URL')) return 'CCA_E2E_COUCH_URL';
+  if (authMode() === 'basic') {
+    return (
+      (['CCA_E2E_ADMIN_USER', 'CCA_E2E_ADMIN_PASSWORD'] as const).find(isBlank) ?? null
+    );
+  }
+  return null;
+}
+
+export function hasCouchCredentials(): boolean {
+  return missingCouchVar() === null;
+}
+
+/** Throws {@link missingCouchVar}'s message if absent; for suites guarded by `skipIf`. */
+export function loadCouchEnv(): E2eCouchEnv {
+  const missing = missingCouchVar();
+  if (missing) {
+    throw new Error(`E2E env not configured: ${missing} is not set. See .env.example.`);
+  }
+  return {
+    couchUrl: sanitizeCouchUrl(process.env.CCA_E2E_COUCH_URL!),
+    authMode: authMode(),
+    keycloakUrl: process.env.CCA_E2E_KEYCLOAK_URL ?? 'http://localhost:8080',
+    keycloakRealm: process.env.CCA_E2E_KEYCLOAK_REALM ?? 'couch',
+    keycloakClientId: process.env.CCA_E2E_KEYCLOAK_CLIENT_ID ?? 'couch-companion-ui',
+    adminUser: process.env.CCA_E2E_ADMIN_USER ?? 'hariseldon',
+    adminPassword: process.env.CCA_E2E_ADMIN_PASSWORD ?? 'password',
+  };
+}
+
 /**
  * The first required variable that is missing, or `null` when the run is configured.
  *
@@ -86,18 +135,10 @@ export function missingVar(): string | null {
   const absent = REQUIRED_PRESENT.find((name) => process.env[name] === undefined);
   if (absent) return absent;
 
-  // `basic` mode has no sane default for who to log in as — the devcontainer's
-  // `hariseldon`/`password` is a Keycloak identity, not a CouchDB one, so silently defaulting
-  // to it would fail with "Name or password is incorrect" against any real server. Requiring
-  // both explicitly keeps a credential-absent run a visible SKIP rather than a failure.
-  if (authMode() === 'basic') {
-    return (
-      (['CCA_E2E_ADMIN_USER', 'CCA_E2E_ADMIN_PASSWORD'] as const).find(
-        (name) => process.env[name] === undefined || process.env[name] === '',
-      ) ?? null
-    );
-  }
-  return null;
+  // The CouchDB URL and, in basic mode, the admin account: no sane default for either.
+  // `hariseldon`/`password` is a Keycloak identity, not a CouchDB one, so defaulting to it
+  // would fail with "Name or password is incorrect" against any real server.
+  return missingCouchVar();
 }
 
 /** `CCA_E2E_AUTH_MODE`, defaulting to `jwt` so existing devcontainer runs are unchanged. */
@@ -146,12 +187,6 @@ export function loadEnv(): E2eEnv {
     gitToken: process.env.CCA_E2E_GIT_TOKEN!,
     gitRepo: process.env.CCA_E2E_GIT_REPO!,
     gitBaseUrl: rawBaseUrl.trim() === '' ? null : rawBaseUrl.trim(),
-    couchUrl: sanitizeCouchUrl(process.env.CCA_E2E_COUCH_URL!),
-    authMode: authMode(),
-    keycloakUrl: process.env.CCA_E2E_KEYCLOAK_URL ?? 'http://localhost:8080',
-    keycloakRealm: process.env.CCA_E2E_KEYCLOAK_REALM ?? 'couch',
-    keycloakClientId: process.env.CCA_E2E_KEYCLOAK_CLIENT_ID ?? 'couch-companion-ui',
-    adminUser: process.env.CCA_E2E_ADMIN_USER ?? 'hariseldon',
-    adminPassword: process.env.CCA_E2E_ADMIN_PASSWORD ?? 'password',
+    ...loadCouchEnv(),
   };
 }

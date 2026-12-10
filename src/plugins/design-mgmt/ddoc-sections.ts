@@ -18,22 +18,25 @@
  */
 
 /**
- * The design-doc function sections (views, filters, lists, shows, updates, validate) as one table,
+ * The design-doc function sections (views, nouveau, filters, lists, shows, updates, validate) as one table,
  * plus pure, immutable helpers over a design document.
  *
- * Every helper returns a new `Ddoc` and never touches its input; unknown keys (`nouveau`,
- * `options`, extra view keys, ...) survive. Function names are user data, so key checks use
+ * Every helper returns a new `Ddoc` and never touches its input; unknown keys (`options`, extra
+ * view keys, analyzers on a Nouveau index, ...) survive. Function names are user data, so key checks use
  * `Object.hasOwn` and sections are rebuilt with spread / `Object.fromEntries` (which define own
  * properties) rather than `out[k] = v` — names like `constructor` or `__proto__` stay ordinary.
  */
 
-export type CodeField = 'map' | 'reduce';
-export type SectionId = 'views' | 'filters' | 'lists' | 'shows' | 'updates' | 'validate';
+import type { NouveauState } from '../../services/nouveau-service.js';
+
+export type CodeField = 'map' | 'reduce' | 'index';
+export type SectionId = 'views' | 'nouveau' | 'filters' | 'lists' | 'shows' | 'updates' | 'validate';
 export type DdocView = { map: string; reduce?: string; [key: string]: unknown };
 export type Ddoc = {
   _id?: string;
   _rev?: string;
   views?: Record<string, DdocView>;
+  nouveau?: Record<string, DdocEntry>;
   filters?: Record<string, string>;
   lists?: Record<string, string>;
   shows?: Record<string, string>;
@@ -49,6 +52,13 @@ export type SectionShape =
   | { kind: 'object'; codeFields: readonly CodeField[]; defaultField: CodeField } // ddoc[key][name] is an object
   | { kind: 'single' }; // ddoc[key] is the source; the entry name is ddocKey
 
+/** What the add menu can know about the server; `'checking'` means availability is still being determined. */
+export type SectionCaps = { nouveau: NouveauState | 'checking' };
+
+/** The starter `index` function for a new Nouveau index. */
+export const NOUVEAU_INDEX_STUB =
+  "function (doc) {\n  if (typeof doc.title === 'string') {\n    index('text', 'default', doc.title, { store: true });\n  }\n}";
+
 export interface SectionSpec {
   readonly id: SectionId;
   readonly ddocKey: string;
@@ -59,6 +69,10 @@ export interface SectionSpec {
     readonly menuLabel: string;
     readonly baseName: string;
     readonly stub: () => string | DdocEntry;
+    /** When present and false, the menu omits this row. */
+    readonly when?: (caps: SectionCaps) => boolean;
+    /** Secondary menu text for the row, if any. */
+    readonly hint?: (caps: SectionCaps) => string | undefined;
   };
 }
 
@@ -73,6 +87,24 @@ export const SECTIONS: readonly SectionSpec[] = [
       menuLabel: 'View',
       baseName: 'new_view',
       stub: () => ({ map: 'function(doc) {\n  emit(doc._id, null);\n}' })
+    }
+  },
+  {
+    id: 'nouveau',
+    ddocKey: 'nouveau',
+    header: 'NOUVEAU',
+    shape: { kind: 'object', codeFields: ['index'], defaultField: 'index' },
+    add: {
+      menuLabel: 'Nouveau index',
+      baseName: 'new_index',
+      stub: () => ({ index: NOUVEAU_INDEX_STUB, lucene_version: 10 }),
+      when: ({ nouveau }) => nouveau === 'available' || nouveau === 'unreachable' || nouveau === 'unknown',
+      hint: ({ nouveau }) =>
+        nouveau === 'unknown'
+          ? "Couldn't confirm Nouveau is enabled"
+          : nouveau === 'unreachable'
+            ? 'Nouveau server unreachable'
+            : undefined
     }
   },
   {
@@ -107,6 +139,11 @@ export const SECTIONS: readonly SectionSpec[] = [
     }
   }
 ];
+
+/** The rows offered by the add menu for the given capabilities, in table order. */
+export function addableSections(caps: SectionCaps): SectionSpec[] {
+  return SECTIONS.filter((s) => s.add && (s.add.when?.(caps) ?? true));
+}
 
 /** The spec for a section id. */
 export function sectionSpec(id: SectionId): SectionSpec {

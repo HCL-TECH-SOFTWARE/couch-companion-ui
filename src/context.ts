@@ -40,6 +40,7 @@ import { ReplicationService } from './services/replication-service.js';
 import { ReachabilityStatusService } from './services/reachability-status-service.js';
 import type { Deployment } from './services/deployment-mode';
 import { SINGLE_SERVER_ID } from './services/single-server.js';
+import { NouveauService } from './services/nouveau-service.js';
 
 /** Shared singleton wiring all services together — the only import most components need. */
 export interface AppContext {
@@ -51,6 +52,8 @@ export interface AppContext {
   reachabilityStatus: ReachabilityStatusService;
   idp: IdpService;
   designMgmt: DesignMgmtService;
+  /** Whether Nouveau full-text indexes are available on this server (#101). */
+  nouveau: NouveauService;
   replication: ReplicationService;
   dbMgmt: DbMgmtService;
   /** Upload, download and delete of document attachments (#120). */
@@ -128,6 +131,7 @@ const initContext = (): AppContext => {
   const idp = new IdpService(api, couchCompanionStore, config);
   const gitCredentials = new GitCredentialStore(couchTokenIo(couchCompanionStore));
   const designMgmt = new DesignMgmtService(api, couchCompanionStore, gitCredentials);
+  const nouveau = new NouveauService(api, () => auth.isAdmin);
   const replication = new ReplicationService(api);
   const dbMgmt = new DbMgmtService(api);
   const attachments = new AttachmentService(api);
@@ -145,6 +149,7 @@ const initContext = (): AppContext => {
     reachabilityStatus,
     idp,
     designMgmt,
+    nouveau,
     replication,
     dbMgmt,
     attachments,

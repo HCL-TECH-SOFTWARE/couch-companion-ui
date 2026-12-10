@@ -20,6 +20,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   SECTIONS,
+  NOUVEAU_INDEX_STUB,
+  addableSections,
   sectionSpec,
   defaultField,
   listSections,
@@ -30,6 +32,7 @@ import {
   renameEntry,
   deleteEntry,
   type Ddoc,
+  type SectionCaps,
   type SectionId
 } from '../src/plugins/design-mgmt/ddoc-sections.js';
 
@@ -66,6 +69,7 @@ describe('SECTIONS', () => {
   it('lists ids in display order with their headers', () => {
     expect(SECTIONS.map((s) => [s.id, s.header])).toEqual([
       ['views', 'VIEWS'],
+      ['nouveau', 'NOUVEAU'],
       ['filters', 'FILTERS'],
       ['lists', 'LISTS'],
       ['shows', 'SHOWS'],
@@ -74,9 +78,10 @@ describe('SECTIONS', () => {
     ]);
   });
 
-  it('only View, Filter, Update, Validate are addable, in that order', () => {
+  it('only View, Nouveau index, Filter, Update, Validate are addable, in that order', () => {
     expect(SECTIONS.filter((s) => s.add).map((s) => s.add?.menuLabel)).toEqual([
       'View',
+      'Nouveau index',
       'Filter',
       'Update',
       'Validate'
@@ -95,6 +100,46 @@ describe('SECTIONS', () => {
     expect(sectionSpec('filters').add?.stub()).toBe(FILTER_STUB);
     expect(sectionSpec('updates').add?.stub()).toBe(UPDATE_STUB);
     expect(sectionSpec('validate').add?.stub()).toBe(VALIDATE_STUB);
+  });
+
+  it('nouveau row shape, header, label and base name', () => {
+    const spec = sectionSpec('nouveau');
+    expect(spec.ddocKey).toBe('nouveau');
+    expect(spec.header).toBe('NOUVEAU');
+    expect(spec.shape).toEqual({ kind: 'object', codeFields: ['index'], defaultField: 'index' });
+    expect(spec.add?.menuLabel).toBe('Nouveau index');
+    expect(spec.add?.baseName).toBe('new_index');
+    expect(defaultField('nouveau')).toBe('index');
+  });
+
+  it('nouveau stub is the guarded function with lucene_version 10, fresh each call', () => {
+    const expected =
+      "function (doc) {\n  if (typeof doc.title === 'string') {\n    index('text', 'default', doc.title, { store: true });\n  }\n}";
+    expect(NOUVEAU_INDEX_STUB).toBe(expected);
+    const a = sectionSpec('nouveau').add?.stub();
+    const b = sectionSpec('nouveau').add?.stub();
+    expect(a).toEqual({ index: expected, lucene_version: 10 });
+    expect(a).not.toBe(b);
+  });
+
+  it('addableSections per state', () => {
+    const ids = (nouveau: SectionCaps['nouveau']) => addableSections({ nouveau }).map((s) => s.id);
+    const withNouveau = ['views', 'nouveau', 'filters', 'updates', 'validate'];
+    const without = ['views', 'filters', 'updates', 'validate'];
+    expect(ids('available')).toEqual(withNouveau);
+    expect(ids('unreachable')).toEqual(withNouveau);
+    expect(ids('unknown')).toEqual(withNouveau);
+    expect(ids('disabled')).toEqual(without);
+    expect(ids('checking')).toEqual(without);
+  });
+
+  it('hint per state', () => {
+    const hint = sectionSpec('nouveau').add?.hint;
+    expect(hint?.({ nouveau: 'unknown' })).toBe("Couldn't confirm Nouveau is enabled");
+    expect(hint?.({ nouveau: 'unreachable' })).toBe('Nouveau server unreachable');
+    expect(hint?.({ nouveau: 'available' })).toBeUndefined();
+    expect(hint?.({ nouveau: 'disabled' })).toBeUndefined();
+    expect(hint?.({ nouveau: 'checking' })).toBeUndefined();
   });
 
   it('defaultField is only defined for object shapes', () => {
@@ -116,6 +161,7 @@ describe('listSections', () => {
   it('lists every section in order for a full design doc', () => {
     expect(listSections(deepFreeze(fullDdoc())).map((s) => s.section)).toEqual([
       'views',
+      'nouveau',
       'filters',
       'lists',
       'shows',
@@ -163,6 +209,15 @@ describe('readSource / writeSource', () => {
     ]);
   });
 
+  it('writeSource on a nouveau index keeps analyzers and lucene_version', () => {
+    const ddoc = deepFreeze<Ddoc>({
+      nouveau: { idx: { index: 'old', analyzer: 'english', field_analyzers: { a: 'french' }, lucene_version: 9 } }
+    });
+    expect(writeSource(ddoc, 'nouveau', 'idx', 'new').nouveau).toEqual({
+      idx: { index: 'new', analyzer: 'english', field_analyzers: { a: 'french' }, lucene_version: 9 }
+    });
+  });
+
   it('writeSource creates a missing view as {map: src}', () => {
     const out = writeSource(deepFreeze<Ddoc>({}), 'views', 'v', 'M');
     expect(out.views).toEqual({ v: { map: 'M' } });
@@ -206,6 +261,14 @@ describe('addEntry', () => {
     expect(second?.name).toBe('new_view_1');
     expect(second?.ddoc.views?.new_view).toEqual(VIEW_STUB);
     expect(second?.ddoc.views?.new_view).not.toBe(second?.ddoc.views?.new_view_1);
+  });
+
+  it('addEntry nouveau de-dups new_index, new_index_1', () => {
+    const first = addEntry(deepFreeze<Ddoc>({}), 'nouveau');
+    const second = addEntry(first!.ddoc, 'nouveau');
+    expect(first?.name).toBe('new_index');
+    expect(second?.name).toBe('new_index_1');
+    expect(second?.ddoc.nouveau?.new_index).toEqual({ index: NOUVEAU_INDEX_STUB, lucene_version: 10 });
   });
 
   it('adds filters and updates with their base names', () => {

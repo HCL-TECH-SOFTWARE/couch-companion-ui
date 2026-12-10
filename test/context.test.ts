@@ -20,6 +20,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { getContext } from '../src/context';
 import { SINGLE_SERVER_ID } from '../src/services/single-server';
+import { NouveauService } from '../src/services/nouveau-service';
 import type { AppContext } from '../src/context';
 
 describe('context', () => {
@@ -35,6 +36,10 @@ describe('context', () => {
     expect(ctx.auth).toBeDefined();
     expect(ctx.router).toBeDefined();
     expect(ctx.plugins).toBeDefined();
+  });
+
+  it('exposes a NouveauService', () => {
+    expect(ctx.nouveau).toBeInstanceOf(NouveauService);
   });
 
   it('returns the same singleton instance on repeated calls', () => {
