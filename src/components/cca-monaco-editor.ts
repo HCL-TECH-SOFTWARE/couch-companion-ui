@@ -30,6 +30,7 @@ const log = getLogger('components/cca-monaco-editor');
 // `monaco-editor` instead would quietly bring back all 80 grammars and every contribution.
 import * as monaco from 'monaco-editor/editor';
 import '../monaco-registrations.js';
+import { javascriptDefaults } from 'monaco-editor/languages/features/typescript/register';
 // Monaco 0.56 added an `exports` map whose catch-all rewrites EVERY subpath to
 // `./esm/vs/<subpath>.js`, so the old `monaco-editor/esm/vs/...` spelling now
 // resolves to `esm/vs/esm/vs/...` — a path that does not exist. The files did
@@ -76,6 +77,14 @@ self.MonacoEnvironment = {
 };
 
 let couchFunctionMarkerFilter: monaco.IDisposable | undefined;
+
+/**
+ * Gives every `jsDeclarations` registration its own `.d.ts` path. Monaco picks the file kind from
+ * the suffix (no `.d.ts`: the source is parsed as JavaScript and its declarations reported as
+ * errors), and an add under an already-known path with identical content is a no-op whose
+ * `dispose()` removes nothing.
+ */
+let jsDeclarationsCounter = 0;
 
 /**
  * Every JavaScript model here holds a CouchDB function, and TypeScript's syntax check flags every
@@ -126,6 +135,12 @@ export class CcaMonacoEditor extends LitElement {
   @property({ type: Boolean }) diffMode = false;
   @property({ type: String }) originalValue = '';
   @property({ attribute: false }) completionProvider?: monaco.languages.CompletionItemProvider;
+  /**
+   * TypeScript declarations (`.d.ts` source) added to Monaco's JavaScript language service while
+   * this editor is mounted, e.g. the Nouveau `index()` function (#101). Global to every
+   * JavaScript model, like `completionProvider`.
+   */
+  @property({ attribute: false }) jsDeclarations?: string;
   private _themeObserver?: MutationObserver;
   /**
    * Cache key from the last `_applyTheme()` call that did real work — see
@@ -139,6 +154,7 @@ export class CcaMonacoEditor extends LitElement {
   private _modifiedModel?: monaco.editor.ITextModel;
   private _suppressChange = false;
   private _completionDisposable?: monaco.IDisposable;
+  private _jsDeclarationsDisposable?: monaco.IDisposable;
   private _resizeObserver?: ResizeObserver;
 
   private async formatWithPrettier(code: string): Promise<string> {
@@ -331,6 +347,8 @@ export class CcaMonacoEditor extends LitElement {
   private _teardown() {
     this._completionDisposable?.dispose();
     this._completionDisposable = undefined;
+    this._jsDeclarationsDisposable?.dispose();
+    this._jsDeclarationsDisposable = undefined;
 
     // The diff editor before the models it shows: Monaco throws "TextModel got disposed before
     // DiffEditorWidget model got reset" for any model disposed while a live diff editor holds it.
@@ -455,6 +473,18 @@ export class CcaMonacoEditor extends LitElement {
     );
   }
 
+  /** Hands the current `jsDeclarations` to Monaco's JavaScript service, replacing any earlier ones. */
+  private _registerJsDeclarations() {
+    this._jsDeclarationsDisposable?.dispose();
+    this._jsDeclarationsDisposable = undefined;
+    if (!this.jsDeclarations) return;
+
+    this._jsDeclarationsDisposable = javascriptDefaults.addExtraLib(
+      this.jsDeclarations,
+      `ts:cca-js-declarations-${++jsDeclarationsCounter}.d.ts`
+    );
+  }
+
   private _observeResize(container: HTMLDivElement) {
     this._resizeObserver = new ResizeObserver(([entry]) => {
       if (this.diffMode && this.diffEditor) {
@@ -504,6 +534,7 @@ export class CcaMonacoEditor extends LitElement {
     }
     this._observeResize(container);
     this._registerCompletionProvider();
+    this._registerJsDeclarations();
     return true;
   }
 
@@ -572,6 +603,10 @@ export class CcaMonacoEditor extends LitElement {
       changedProperties.has('language')
     ) {
       this._registerCompletionProvider();
+    }
+
+    if (changedProperties.has('jsDeclarations')) {
+      this._registerJsDeclarations();
     }
 
     if (!this.diffMode && this.editor) {
