@@ -118,6 +118,66 @@ prefer the structured view when it will do.
 > that is minutes of slow queries. Common practice is to develop against a copy, or to publish a
 > new design document under a new name and switch readers over once it has built.
 
+## Full-text search with Nouveau
+
+> **New to CouchDB — full-text search**
+> A view looks up the exact keys you emitted: ask for `delivered` and you get `delivered`, not
+> `Delivered` or `delivery`. A **Nouveau** index is a [Lucene](https://lucene.apache.org/) index
+> instead. It splits text into words, so it finds a word inside a sentence, ranks the matches, and
+> sorts them.
+
+**What it needs.** Nouveau is CouchDB 3.4 or later plus a separate Nouveau server, which is a Java
+program, and `[nouveau] enable = true` with its `url` in the CouchDB configuration. Couch Companion
+checks for this when you open the editor, and only a server admin can check. If Nouveau is not
+available, CouchDB keeps your indexes, but they don't build or answer queries. A warning above the
+editor says which case you are in:
+
+- **Turned off.** `[nouveau] enable` is not `true` on this server.
+- **Can't be reached.** Nouveau is enabled, but its search server isn't answering.
+- **Couldn't check.** The check didn't succeed, usually because it needs server-admin access. The
+  indexes are kept either way.
+
+**Check again** in the warning repeats the check, for when you have just changed the setting. To try
+Nouveau on your own machine, [CONTRIBUTING.md](../../CONTRIBUTING.md#nouveau-full-text-search) has a
+local setup.
+
+**Creating an index.** Choose **+ Add function → Nouveau index**. The function calls
+`index(type, name, value, options)` once for each field it wants searchable:
+
+```javascript
+function (doc) {
+  if (typeof doc.title === 'string') {
+    index('text', 'title', doc.title, { store: true });
+  }
+}
+```
+
+The `type` says how the field is indexed. `text` is analyzed for full-text search. `string` is one
+unanalyzed token, for sorting and faceting. `double` is a number, for sorting and range queries.
+`stored` is only returned in results, not searchable. Pass a string for `text` and `string`, a
+number for `double`, and either for `stored`. `{ store: true }` also returns the value in search
+results. Anything else as the `value` makes `index()` throw, and CouchDB
+leaves that whole document out of the index, not just the one field. While you type, the editor
+offers completion and hover help for `index()`.
+
+**Settings.** Below the editor, **Default analyzer** and per-field analyzers choose how text is
+split into words. **Lucene version** is 10 for new indexes. An index without the setting is Lucene 9,
+and changing the version rebuilds the index from scratch, which is why the editor warns you before
+you save.
+
+**The Test tab.** A Nouveau index has an **Index** tab and a **Test** tab. Test queries the *saved*
+index, so save first; the tab says so if you haven't. Queries take the form `field:term`, such as
+`title:apple`. A bare word searches a field called `default`, so `apple` finds nothing here unless your function
+names a field `default`. Set a
+**Limit**, tick **Include docs** to see each document, and fill **Sort** with `price` or `-price`
+(descending). Only `string` and `double` fields sort; a `text` field is rejected.
+
+The first query after a save builds the index, which can take a while on a large database.
+CouchDB accepts a broken index function on save, so a syntax error first shows up here, as "The
+index function doesn't compile". The **Index status** line above the form counts the documents
+indexed. If it reads `0 documents indexed` after a query, the function indexed nothing, for
+example because it threw for every document.
+
 ## Conflicts
 
 **Design Docs → Conflicts** reports design documents that differ between CouchDB and a linked Git
