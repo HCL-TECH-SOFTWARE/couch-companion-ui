@@ -183,4 +183,34 @@ describe.skipIf(skipReason !== null)('Nouveau E2E (real Nouveau-enabled CouchDB)
     );
     expect(info.search_index?.num_docs).toBe(3);
   });
+
+  it('NouveauService.query and info answer for the saved index', async () => {
+    const svc = new NouveauService(api, () => true);
+    // Query first: info answers null until something opens the index. Same bounded retry as the
+    // raw query test, since the index builds on first query and may briefly report fewer hits.
+    let result = await svc.query(dbName, DDOC_ID, 'by_title', {
+      q: 'title:apple',
+      limit: 10,
+      include_docs: true,
+    });
+    for (let attempt = 1; attempt < 10 && result.total_hits !== 2; attempt++) {
+      await sleep(500);
+      result = await svc.query(dbName, DDOC_ID, 'by_title', {
+        q: 'title:apple',
+        limit: 10,
+        include_docs: true,
+      });
+    }
+    expect(result.total_hits).toBe(2);
+    expect(result.total_hits_relation).toBe('EQUAL_TO');
+    expect(result.hits.map((h) => h.id).sort()).toEqual([ids.crumble, ids.pie].sort());
+    for (const hit of result.hits) {
+      expect(hit.doc?._id).toBe(hit.id);
+      expect(typeof hit.fields?.title).toBe('string');
+    }
+
+    const info = await svc.info(dbName, DDOC_ID, 'by_title');
+    expect(info).not.toBeNull();
+    expect(info?.search_index.num_docs).toBe(3);
+  });
 });
