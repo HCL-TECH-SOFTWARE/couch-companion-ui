@@ -1256,6 +1256,10 @@ describe('CcaViewEditor', () => {
         expect(p.state).toBe(ve().nouveauState);
         expect(p.unsaved).toBe(false);
         expect(editor()).toBeNull();
+
+        // A distinctive state: `disabled` blocks the panel, so no info call flips it back.
+        await setState('disabled');
+        expect(panel().state).toBe('disabled');
       });
 
       it('read-only users get the Test tab too', async () => {
@@ -1324,6 +1328,22 @@ describe('CcaViewEditor', () => {
         await element.updateComplete;
         await clickTab('Test');
         expect(panel().unsaved).toBe(true);
+      });
+
+      it("a panel's info answer turns an unknown state available and hides the warning", async () => {
+        availability().mockResolvedValue('unknown');
+        confirmWithIndex().mockResolvedValue('unknown');
+        await remount();
+        ve().canWriteDb = true;
+        await select('nouveau', 'legacy');
+        expect(ve().nouveauState).toBe('unknown');
+        expect(callout()).not.toBeNull();
+
+        await clickTab('Test'); // the real panel fetches info (infoOk) and emits nouveau-available
+        await flush();
+
+        expect(ve().nouveauState).toBe('available');
+        expect(callout()).toBeNull();
       });
 
       it('nouveau-available from the panel sets available, clears Checking…, and outlasts a refresh in flight', async () => {

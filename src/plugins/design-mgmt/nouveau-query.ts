@@ -152,6 +152,13 @@ export class CcaNouveauQuery extends CcaElement {
   /** The target the status strip was last fetched for; `undefined` while the panel is blocked. */
   private _infoTarget?: string;
 
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    // A removed panel (the Test tab was left) drops its late answers and starts no further request.
+    this._seq++;
+    this._infoSeq++;
+  }
+
   protected willUpdate(changed: PropertyValues): void {
     if (changed.has('dbName') || changed.has('ddocId') || changed.has('indexName')) {
       this._seq++;
@@ -269,6 +276,7 @@ export class CcaNouveauQuery extends CcaElement {
           label="Limit"
           type="number"
           min="1"
+          step="1"
           .value=${form.limit}
           @input=${(e: Event) => this._edit({ limit: this._valueOf(e) })}
         ></wa-input>
@@ -373,7 +381,8 @@ export class CcaNouveauQuery extends CcaElement {
         ${blocked !== undefined
           ? html`<wa-callout data-role="query-blocked" variant="neutral">${blocked}</wa-callout>`
           : nothing}
-        ${blocked === undefined ? this._renderIndexStatus() : nothing} ${this._renderForm()}
+        ${blocked === undefined ? this._renderIndexStatus() : nothing}
+        ${this._renderForm()}
         ${this._running
           ? html`<div class="running" data-role="query-running">
               <wa-spinner></wa-spinner>

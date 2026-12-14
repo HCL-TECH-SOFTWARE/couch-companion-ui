@@ -150,6 +150,25 @@ describe('cca-nouveau-query', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  it('the Limit input is an integer field (step 1), which is why 2.5 is invalid', async () => {
+    const { el } = await mount();
+    expect(q(el, 'query-limit')!.getAttribute('step')).toBe('1');
+  });
+
+  it('a panel removed mid-query drops the answer and fetches nothing more', async () => {
+    const d = deferred<NouveauResult>();
+    query.mockReturnValue(d.promise);
+    const { el, events } = await mount();
+    await run(el);
+    const info = vi.mocked(getContext().nouveau.info);
+    const before = info.mock.calls.length;
+    el.remove();
+    d.resolve(apple);
+    await flush(el);
+    expect(info.mock.calls.length).toBe(before);
+    expect(events.filter((e) => e.type === 'nouveau-available')).toEqual([]);
+  });
+
   it('Run sends the trimmed query and the limit as a number', async () => {
     const { el } = await mount({ form: form({ q: '  title:apple  ' }) });
     await run(el);
