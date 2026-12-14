@@ -38,6 +38,77 @@ export type NouveauState = "available" | "unreachable" | "disabled" | "unknown";
 const CONFIG_SECTION_PATH = "/_node/_local/_config/nouveau";
 const ANALYZE_PATH = "/_nouveau_analyze";
 
+/** The Nouveau server's 404 reason for a saved index it has not opened yet. */
+const INDEX_NOT_OPEN_REASON = "Index does not exist";
+
+/** A Nouveau search request: `q` is Lucene syntax; `sort` is `field` / `-field` / `<score>`. */
+export interface NouveauQuery {
+  q: string;
+  limit?: number;
+  sort?: string;
+  include_docs?: boolean;
+}
+
+/** One search hit; `fields` holds stored fields, `doc` is set with `include_docs`. */
+export interface NouveauHit {
+  id: string;
+  order: { value: unknown; "@type": string }[];
+  fields?: Record<string, unknown>;
+  doc?: Record<string, unknown>;
+}
+
+/** The answer to a Nouveau search. */
+export interface NouveauResult {
+  total_hits: number;
+  total_hits_relation: "EQUAL_TO" | "GREATER_THAN_OR_EQUAL_TO";
+  hits: NouveauHit[];
+  bookmark?: string;
+  update_latency?: number;
+}
+
+/** The answer of `_nouveau_info` for an opened index. */
+export interface NouveauInfo {
+  name: string;
+  search_index: {
+    num_docs: number;
+    update_seq: number;
+    purge_seq: number;
+    disk_size: number;
+    signature: string;
+  };
+}
+
+/** Why a Nouveau request failed: the index function, the Nouveau server, the target, the query, or the network. */
+export type NouveauFailureKind = "compile" | "unreachable" | "not_found" | "rejected" | "network";
+
+/** A failed Nouveau request, reduced to a kind and a message to show. */
+export interface NouveauFailure {
+  kind: NouveauFailureKind;
+  detail: string;
+}
+
+/** The first JavaScript message in a CouchDB `compilation_error` term, which quotes it as `Error(\"…\"`. */
+const COMPILE_MESSAGE = /Error\(\\"(.*?)\\"/;
+
+/**
+ * Sorts a failed Nouveau request into a {@link NouveauFailureKind}. `detail` is the JavaScript
+ * message for a compile error, otherwise CouchDB's `reason || error` (the {@link ApiError} message).
+ */
+export function classifyNouveauError(err: unknown): NouveauFailure {
+  if (!(err instanceof ApiError)) {
+    return { kind: "network", detail: (err as Error)?.message ?? String(err) };
+  }
+  if (err.status >= 500) {
+    const error = (err.body as { error?: unknown } | null)?.error;
+    if (typeof error === "string" && error.includes("compilation_error")) {
+      return { kind: "compile", detail: COMPILE_MESSAGE.exec(error)?.[1] ?? error };
+    }
+    return { kind: "unreachable", detail: err.message };
+  }
+  if (err.status === 404) return { kind: "not_found", detail: err.message };
+  return { kind: "rejected", detail: err.message };
+}
+
 /**
  * Only `available` and `disabled` are kept: the others may change on the next editor open
  * (the Nouveau server comes back, an admin signs in). Concurrent callers share the in-flight
@@ -110,11 +181,42 @@ export class NouveauService {
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         const reason = (err.body as { reason?: unknown } | null)?.reason;
-        if (reason === "Index does not exist") return "available";
+        if (reason === INDEX_NOT_OPEN_REASON) return "available";
         if (reason === "missing") return "disabled";
       }
       log.debug?.("nouveau index info not confirmed", err as Error);
       return stateForError(err);
+    }
+  }
+
+  /** Runs a search on a Nouveau index. Errors pass through; see {@link classifyNouveauError}. */
+  query(db: string, ddocId: string, index: string, params: NouveauQuery): Promise<NouveauResult> {
+    return this.api.request<NouveauResult>(
+      "POST",
+      `${docPath(db, ddocId)}/_nouveau/${encodeURIComponent(index)}`,
+      params,
+    );
+  }
+
+  /**
+   * The index's `_nouveau_info`, or `null` while the Nouveau server has not opened the index since
+   * it was saved (404 "Index does not exist"). Every other error is rethrown.
+   */
+  async info(db: string, ddocId: string, index: string): Promise<NouveauInfo | null> {
+    try {
+      return await this.api.request<NouveauInfo>(
+        "GET",
+        `${docPath(db, ddocId)}/_nouveau_info/${encodeURIComponent(index)}`,
+      );
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 404 &&
+        (err.body as { reason?: unknown } | null)?.reason === INDEX_NOT_OPEN_REASON
+      ) {
+        return null;
+      }
+      throw err;
     }
   }
 

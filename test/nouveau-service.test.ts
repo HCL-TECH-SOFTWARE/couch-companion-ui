@@ -19,7 +19,8 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ApiClient } from '../src/services/api-client';
-import { NouveauService, resetNouveauCache } from '../src/services/nouveau-service';
+import { ApiError } from '../src/services/api-error';
+import { NouveauService, classifyNouveauError, resetNouveauCache } from '../src/services/nouveau-service';
 import { NOUVEAU_FIXTURES, type NouveauFixtureKey } from './fixtures/nouveau-responses';
 import { jsonResponse } from './helpers/response';
 
@@ -31,6 +32,7 @@ type Route = NouveauFixtureKey | (() => Response | Promise<Response>);
 describe('NouveauService', () => {
   let api: ApiClient;
   let urls: string[];
+  let calls: { url: string; method: string; body: unknown }[];
   let routes: Record<string, Route>;
   let admin: boolean;
   let svc: NouveauService;
@@ -49,15 +51,17 @@ describe('NouveauService', () => {
   beforeEach(() => {
     resetNouveauCache();
     urls = [];
+    calls = [];
     routes = {};
     admin = true;
     api = new ApiClient('http://couch.local');
     svc = new NouveauService(api, () => admin);
     // Routes by substring. /_session is answered so a 401 test, which makes ApiClient confirm
     // the session, never reaches the fetch guard.
-    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       urls.push(url);
+      calls.push({ url, method: init?.method ?? 'GET', body: init?.body });
       if (url.endsWith('/_session')) return jsonResponse({ userCtx: { name: 'admin' } });
       for (const [pattern, r] of Object.entries(routes)) {
         if (url.includes(pattern)) return respond(r);
@@ -288,6 +292,77 @@ describe('NouveauService', () => {
       urls.length = 0;
       expect(await svc.availability()).toBe('available');
       expect(count(CONFIG)).toBe(1);
+    });
+  });
+
+  describe('query', () => {
+    it('POSTs the params as JSON to _nouveau/{index} and resolves with the body', async () => {
+      routes = { '/_nouveau/': 'queryApple' };
+      const result = await svc.query('testdb', '_design/search', 'by title', { q: 'title:apple', limit: 25 });
+      expect(result).toEqual(NOUVEAU_FIXTURES.queryApple.body);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].method).toBe('POST');
+      expect(calls[0].url.endsWith('/testdb/_design/search/_nouveau/by%20title')).toBe(true);
+      expect(JSON.parse(calls[0].body as string)).toEqual({ q: 'title:apple', limit: 25 });
+    });
+
+    it('rejects with the ApiError for an error answer', async () => {
+      routes = { '/_nouveau/': 'queryCompileError' };
+      const err = await svc.query('testdb', '_design/search', 'by_title', { q: 'x' }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect((err as ApiError).status).toBe(500);
+      expect((err as ApiError).body).toEqual(NOUVEAU_FIXTURES.queryCompileError.body);
+    });
+  });
+
+  describe('info', () => {
+    it('GETs _nouveau_info/{index} and resolves with the body', async () => {
+      routes = { _nouveau_info: 'infoOk' };
+      expect(await svc.info('testdb', '_design/search', 'by_title')).toEqual(NOUVEAU_FIXTURES.infoOk.body);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].method).toBe('GET');
+      expect(calls[0].url.endsWith('/testdb/_design/search/_nouveau_info/by_title')).toBe(true);
+    });
+
+    it('resolves null for 404 "Index does not exist" (not opened since it was saved)', async () => {
+      routes = { _nouveau_info: 'infoIndexNotOpen' };
+      expect(await svc.info('testdb', '_design/search', 'by_title')).toBeNull();
+    });
+
+    it.each([
+      ['infoDisabled', 404],
+      ['infoUnreachable', 500],
+    ] as const)('rejects for %s with status %i', async (key, status) => {
+      routes = { _nouveau_info: key };
+      await expect(svc.info('testdb', '_design/search', 'by_title')).rejects.toMatchObject({ status });
+    });
+  });
+
+  describe('classifyNouveauError', () => {
+    it.each([
+      ['queryCompileError', { kind: 'compile', detail: 'Line 1: Unexpected end of input' }],
+      ['queryUnreachable', { kind: 'unreachable', detail: 'No connection in the pool with enough capacity available to open a new stream.' }],
+      ['queryMissing', { kind: 'not_found', detail: 'missing' }],
+      ['queryIndexNotFound', { kind: 'not_found', detail: 'nosuch not found.' }],
+      ['queryBadSort', { kind: 'rejected', detail: "can't sort on field title" }],
+      ['queryBadSyntax', { kind: 'rejected', detail: 'Syntax Error, cannot parse title:(apple:  ' }],
+    ] as const)('classifies the captured %s body', async (key, expected) => {
+      routes = { '/_nouveau/': key };
+      const err = await svc.query('testdb', '_design/search', 'by_title', { q: 'x' }).catch((e: unknown) => e);
+      expect(classifyNouveauError(err)).toEqual(expected);
+    });
+
+    it('a compile error without an Error("…") text falls back to body.error', () => {
+      const err = new ApiError(500, 'x', { error: '{nocatch,{compilation_error,<<"oops">>}}', reason: '[]' });
+      expect(classifyNouveauError(err)).toEqual({ kind: 'compile', detail: '{nocatch,{compilation_error,<<"oops">>}}' });
+    });
+
+    it('a 503 without a body is unreachable, with the message', () => {
+      expect(classifyNouveauError(new ApiError(503, 'Service Unavailable'))).toEqual({ kind: 'unreachable', detail: 'Service Unavailable' });
+    });
+
+    it('a TypeError is network, with its message', () => {
+      expect(classifyNouveauError(new TypeError('Failed to fetch'))).toEqual({ kind: 'network', detail: 'Failed to fetch' });
     });
   });
 });
