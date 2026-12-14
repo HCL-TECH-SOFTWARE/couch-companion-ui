@@ -156,9 +156,9 @@ The `type` says how the field is indexed. `text` is analyzed for full-text searc
 unanalyzed token, for sorting and faceting. `double` is a number, for sorting and range queries.
 `stored` is only returned in results, not searchable. Pass a string for `text` and `string`, a
 number for `double`, and either for `stored`. `{ store: true }` also returns the value in search
-results. Anything else as the `value` makes `index()` throw, and CouchDB
-leaves that whole document out of the index, not just the one field. While you type, the editor
-offers completion and hover help for `index()`.
+results. Anything else as the `value` makes `index()` throw, and CouchDB leaves that whole document
+out of the index, not just the one field. While you type, the editor offers completion and hover
+help for `index()`.
 
 **Settings.** Below the editor, **Default analyzer** and per-field analyzers choose how text is
 split into words. **Lucene version** is 10 for new indexes. An index without the setting is Lucene 9,
@@ -167,10 +167,11 @@ you save.
 
 **The Test tab.** A Nouveau index has an **Index** tab and a **Test** tab. Test queries the *saved*
 index, so save first; the tab says so if you haven't. Queries take the form `field:term`, such as
-`title:apple`. A bare word searches a field called `default`, so `apple` finds nothing here unless your function
-names a field `default`. Set a
-**Limit**, tick **Include docs** to see each document, and fill **Sort** with `price` or `-price`
-(descending). Only `string` and `double` fields sort; a `text` field is rejected.
+`title:apple`. A bare word searches a field called `default`, so `apple` finds nothing here unless
+your function names a field `default`. Set a **Limit**, tick **Include docs** to see each document,
+and fill **Sort** with `price` or `-price` (descending). Sorting on `price` needs the function to
+index `price` as a `double`, e.g. `index('double', 'price', doc.price)`. Only `string` and `double`
+fields sort; a `text` field is rejected.
 
 The first query after a save builds the index, which can take a while on a large database.
 CouchDB accepts a broken index function on save, so a syntax error first shows up here, as "The
