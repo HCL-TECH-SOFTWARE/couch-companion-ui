@@ -26,7 +26,7 @@ import {
 } from '../src/plugins/design-mgmt/nouveau-query.js';
 import { getContext } from '../src/context.js';
 import { ApiError } from '../src/services/api-error.js';
-import type { NouveauResult, NouveauState } from '../src/services/nouveau-service.js';
+import type { NouveauInfo, NouveauResult, NouveauState } from '../src/services/nouveau-service.js';
 import { NOUVEAU_FIXTURES } from './fixtures/nouveau-responses.js';
 
 class WaStub extends LitElement {
@@ -302,6 +302,7 @@ describe('cca-nouveau-query', () => {
     await flush(el);
     expect(q(el, 'query-hit')).toBeNull();
     expect(q(el, 'query-total')).toBeNull();
+    expect(q(el, 'query-running')).toBeNull();
     expect(events).toEqual([]);
   });
 
@@ -313,5 +314,123 @@ describe('cca-nouveau-query', () => {
     await el.updateComplete;
     expect(q(el, 'query-hit')).toBeNull();
     expect(q(el, 'query-total')).toBeNull();
+  });
+
+  describe('index status', () => {
+    let info: ReturnType<typeof vi.spyOn>;
+    const infoBody = F.infoOk.body as NouveauInfo;
+    const withDocs = (n: number): NouveauInfo => ({
+      ...infoBody,
+      search_index: { ...infoBody.search_index, num_docs: n },
+    });
+
+    beforeEach(() => {
+      info = vi.spyOn(getContext().nouveau, 'info').mockResolvedValue(infoBody);
+    });
+
+    it('fetches info for the target and shows documents indexed, size on disk and update seq', async () => {
+      const { el } = await mount();
+      await flush(el);
+      expect(info).toHaveBeenCalledWith('testdb', '_design/search', 'by_title');
+      expect(text(el, 'index-status')).toContain('Index status: 2 documents indexed');
+      expect(text(el, 'index-status')).toContain('on disk · update seq 3');
+      expect(q(el, 'index-status')!.querySelector('wa-format-bytes')!.getAttribute('value')).toBe('4973');
+    });
+
+    it.each([
+      [1, '1 document indexed'],
+      [0, '0 documents indexed'],
+    ])('num_docs %i reads "%s"', async (n, copy) => {
+      info.mockResolvedValue(withDocs(n));
+      const { el } = await mount();
+      await flush(el);
+      expect(text(el, 'index-status')).toContain(`Index status: ${copy} ·`);
+    });
+
+    it('shows "loading…" until the answer arrives', async () => {
+      const d = deferred<NouveauInfo | null>();
+      info.mockReturnValue(d.promise);
+      const { el } = await mount();
+      expect(text(el, 'index-status')).toBe('Index status: loading…');
+      d.resolve(infoBody);
+      await flush(el);
+      expect(text(el, 'index-status')).toContain('2 documents indexed');
+    });
+
+    it('null reads "not built yet" and emits nouveau-available', async () => {
+      info.mockResolvedValue(null);
+      const { el, events } = await mount();
+      await flush(el);
+      expect(text(el, 'index-status')).toBe('Index status: not built yet. The first query builds it.');
+      expect(events).toEqual([{ type: 'nouveau-available', detail: null }]);
+    });
+
+    it('an info answer emits nouveau-available', async () => {
+      const { el, events } = await mount();
+      await flush(el);
+      expect(events).toEqual([{ type: 'nouveau-available', detail: null }]);
+    });
+
+    it('an info error shows "Index status unavailable: …" and emits nothing', async () => {
+      info.mockRejectedValue(apiErr(F.infoUnreachable));
+      const { el, events } = await mount();
+      await flush(el);
+      expect(text(el, 'index-status')).toBe("Index status unavailable: The Nouveau server can't be reached");
+      expect(events).toEqual([]);
+    });
+
+    it.each([
+      ['checking', false],
+      ['disabled', false],
+      ['unreachable', false],
+      ['available', true],
+    ] as const)('while blocked (%s, unsaved %s): no info call and no strip', async (state, unsaved) => {
+      const { el } = await mount({ state, unsaved });
+      await flush(el);
+      expect(info).not.toHaveBeenCalled();
+      expect(q(el, 'index-status')).toBeNull();
+    });
+
+    it('turning runnable fetches info', async () => {
+      const { el } = await mount({ unsaved: true });
+      await flush(el);
+      expect(info).not.toHaveBeenCalled();
+      el.unsaved = false;
+      await flush(el);
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(text(el, 'index-status')).toContain('2 documents indexed');
+    });
+
+    it('a new index fetches info for it', async () => {
+      const { el } = await mount();
+      await flush(el);
+      el.indexName = 'other';
+      await flush(el);
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenLastCalledWith('testdb', '_design/search', 'other');
+    });
+
+    it('fetches again after a query resolves, not after one fails', async () => {
+      const { el } = await mount();
+      await flush(el);
+      expect(info).toHaveBeenCalledTimes(1);
+      await run(el);
+      expect(info).toHaveBeenCalledTimes(2);
+      query.mockRejectedValue(new TypeError('Failed to fetch'));
+      await run(el);
+      expect(info).toHaveBeenCalledTimes(2);
+    });
+
+    it('drops an info answer for a previous index', async () => {
+      const first = deferred<NouveauInfo | null>();
+      info.mockReturnValueOnce(first.promise).mockResolvedValueOnce(withDocs(7));
+      const { el } = await mount();
+      el.indexName = 'other';
+      await flush(el);
+      expect(text(el, 'index-status')).toContain('7 documents indexed');
+      first.resolve(withDocs(99));
+      await flush(el);
+      expect(text(el, 'index-status')).toContain('7 documents indexed');
+    });
   });
 });

@@ -27,6 +27,7 @@ import {
   type NouveauFailure,
   type NouveauFailureKind,
   type NouveauHit,
+  type NouveauInfo,
   type NouveauQuery,
   type NouveauResult,
   type NouveauState,
@@ -51,6 +52,12 @@ export const NOUVEAU_FAILURE_HEADLINES: Record<NouveauFailureKind, string> = {
 
 const DEFAULT_FIELD_HINT =
   ' A query without a field name searches the field called default: name one, as in title:apple.';
+
+/** What the index status strip shows: loading, the answer (`null` = not built yet) or why there is none. */
+type IndexStatus =
+  | { kind: 'loading' }
+  | { kind: 'info'; info: NouveauInfo | null }
+  | { kind: 'error'; failure: NouveauFailure };
 
 /** What the last run asked for; the results are described against it, not against the live form. */
 type RunInfo = { q: string; includeDocs: boolean };
@@ -109,6 +116,11 @@ export class CcaNouveauQuery extends CcaElement {
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
+    .index-status {
+      margin: 0;
+      color: var(--wa-color-text-quiet);
+      font-size: var(--wa-font-size-s);
+    }
     .error-headline {
       font-weight: var(--wa-font-weight-semibold);
     }
@@ -131,8 +143,14 @@ export class CcaNouveauQuery extends CcaElement {
   @state() private _failure?: NouveauFailure;
   @state() private _ran: RunInfo = { q: '', includeDocs: false };
 
+  @state() private _indexStatus: IndexStatus = { kind: 'loading' };
+
   /** Bumped by every run and every change of target; an answer for an older value is dropped. */
   private _seq = 0;
+  /** Bumped by every info fetch and every change of target or of runnability; an older info answer is dropped. */
+  private _infoSeq = 0;
+  /** The target the status strip was last fetched for; `undefined` while the panel is blocked. */
+  private _infoTarget?: string;
 
   protected willUpdate(changed: PropertyValues): void {
     if (changed.has('dbName') || changed.has('ddocId') || changed.has('indexName')) {
@@ -140,6 +158,31 @@ export class CcaNouveauQuery extends CcaElement {
       this._running = false;
       this._result = undefined;
       this._failure = undefined;
+    }
+    this._syncIndexStatus();
+  }
+
+  /** Fetches the status on the first runnable render, on turning runnable and on a new target. */
+  private _syncIndexStatus(): void {
+    const target =
+      this._blockedMessage() === undefined ? JSON.stringify([this.dbName, this.ddocId, this.indexName]) : undefined;
+    if (target === this._infoTarget) return;
+    this._infoTarget = target;
+    if (target === undefined) this._infoSeq++;
+    else void this._loadIndexStatus();
+  }
+
+  private async _loadIndexStatus(): Promise<void> {
+    const seq = ++this._infoSeq;
+    this._indexStatus = { kind: 'loading' };
+    try {
+      const info = await getContext().nouveau.info(this.dbName, this.ddocId, this.indexName);
+      if (seq !== this._infoSeq) return;
+      this._indexStatus = { kind: 'info', info };
+      this.dispatchEvent(new CustomEvent('nouveau-available', { bubbles: true, composed: true }));
+    } catch (err) {
+      if (seq !== this._infoSeq) return;
+      this._indexStatus = { kind: 'error', failure: classifyNouveauError(err) };
     }
   }
 
@@ -195,6 +238,7 @@ export class CcaNouveauQuery extends CcaElement {
       this._result = result;
       this._running = false;
       this.dispatchEvent(new CustomEvent('nouveau-available', { bubbles: true, composed: true }));
+      void this._loadIndexStatus();
     } catch (err) {
       if (seq !== this._seq) return;
       this._failure = classifyNouveauError(err);
@@ -305,6 +349,23 @@ export class CcaNouveauQuery extends CcaElement {
     `;
   }
 
+  private _renderIndexStatus() {
+    const status = this._indexStatus;
+    let body;
+    if (status.kind === 'loading') {
+      body = 'Index status: loading…';
+    } else if (status.kind === 'error') {
+      body = `Index status unavailable: ${NOUVEAU_FAILURE_HEADLINES[status.failure.kind]}`;
+    } else if (status.info === null) {
+      body = 'Index status: not built yet. The first query builds it.';
+    } else {
+      const { num_docs: n, disk_size: size, update_seq: seq } = status.info.search_index;
+      body = html`Index status: ${n} ${n === 1 ? 'document' : 'documents'} indexed ·
+        <wa-format-bytes value=${size}></wa-format-bytes> on disk · update seq ${seq}`;
+    }
+    return html`<p class="index-status" data-role="index-status">${body}</p>`;
+  }
+
   render() {
     const blocked = this._blockedMessage();
     return html`
@@ -312,7 +373,7 @@ export class CcaNouveauQuery extends CcaElement {
         ${blocked !== undefined
           ? html`<wa-callout data-role="query-blocked" variant="neutral">${blocked}</wa-callout>`
           : nothing}
-        ${this._renderForm()}
+        ${blocked === undefined ? this._renderIndexStatus() : nothing} ${this._renderForm()}
         ${this._running
           ? html`<div class="running" data-role="query-running">
               <wa-spinner></wa-spinner>
