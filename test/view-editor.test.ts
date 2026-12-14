@@ -36,6 +36,7 @@ import type { CcaHeader } from '../src/components/cca-header.js';
 import { GitHttpError } from '../src/services/git/git-http.js';
 import { NOUVEAU_INDEX_STUB } from '../src/plugins/design-mgmt/ddoc-sections.js';
 import { NOUVEAU_INDEX_DECLARATIONS } from '../src/plugins/design-mgmt/nouveau-index-declarations.js';
+import { DEFAULT_NOUVEAU_QUERY_FORM } from '../src/plugins/design-mgmt/nouveau-query.js';
 import { resetNouveauCache, type NouveauState } from '../src/services/nouveau-service.js';
 import { NOUVEAU_FIXTURES } from './fixtures/nouveau-responses.js';
 import { jsonResponse, routedFetch } from './helpers/response.js';
@@ -528,6 +529,7 @@ describe('CcaViewEditor', () => {
         .trim();
     const menuLabels = () => menuItems().map(labelOf);
     const nouveauItem = () => menuItems().find((i) => labelOf(i) === 'Nouveau index');
+    const tabLabels = () => Array.from(sr().querySelectorAll('.ve-tab')).map((t) => t.textContent!.trim());
 
     async function flush() {
       await new Promise((r) => setTimeout(r, 0));
@@ -652,8 +654,8 @@ describe('CcaViewEditor', () => {
       expect(ve()._dirty).toBe(true);
       expect(ve().activeTab).toBe('index');
       expect(editor().value).toBe(NOUVEAU_INDEX_STUB);
-      // The views-only UI stays away: tab bar, Test tab, reduce controls, quick test.
-      expect(sr().querySelectorAll('.ve-tab')).toHaveLength(0);
+      // Index | Test instead of Map / Reduce / Test; the views' Test panel, reduce controls and quick test stay away.
+      expect(tabLabels()).toEqual(['Index', 'Test']);
       expect(sr().querySelector('.ve-test-content-inline')).toBeNull();
       expect(sr().querySelector('wa-select[name="reduce"]')).toBeNull();
       expect(sr().querySelector('.ve-quick-strip')).toBeNull();
@@ -1192,6 +1194,227 @@ describe('CcaViewEditor', () => {
         await element.updateComplete;
         expect(ve().selectedName).toBe('new_index');
         expect(settings().savedEntry).toBeUndefined();
+      });
+    });
+
+    describe('Test tab (PR 3)', () => {
+      const panel = (): any => sr().querySelector('cca-nouveau-query');
+
+      async function clickTab(label: string) {
+        const tab = Array.from(sr().querySelectorAll('.ve-tab')).find((t) => t.textContent!.trim() === label);
+        (tab as HTMLElement).click();
+        await element.updateComplete;
+      }
+
+      function emitForm(q: string) {
+        panel().dispatchEvent(
+          new CustomEvent('nouveau-query-form-change', {
+            detail: { ...DEFAULT_NOUVEAU_QUERY_FORM, q },
+            bubbles: true,
+            composed: true
+          })
+        );
+      }
+
+      /** saveDesignDoc keeps the body it was sent; the reload hands it back with a new _rev. */
+      function mockSaveAndReload() {
+        let saved: any;
+        vi.spyOn(ctx.designMgmt, 'saveDesignDoc').mockImplementation(async (...args: any[]) => {
+          saved = structuredClone(args[3]);
+          return { ok: true, id: '_design/test', rev: '2-x' };
+        });
+        vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockImplementation(async () => ({ ...saved, _rev: '2-x' }));
+      }
+
+      beforeEach(async () => {
+        vi.spyOn(ctx.nouveau, 'info').mockResolvedValue(NOUVEAU_FIXTURES.infoOk.body as any);
+        vi.spyOn(ctx.nouveau, 'query').mockResolvedValue(NOUVEAU_FIXTURES.queryApple.body as any);
+        vi.spyOn(ctx.designMgmt, 'getDesignDoc').mockResolvedValue(nouveauDdoc());
+        availability().mockResolvedValue('available'); // the suite's `disabled` would block the panel
+        await remount();
+        ve().canWriteDb = true;
+        await select('nouveau', 'legacy'); // not the first function: views.all is
+      });
+
+      it('a selected Nouveau index shows Index | Test, with Index active', async () => {
+        expect(tabLabels()).toEqual(['Index', 'Test']);
+        expect(ve().activeTab).toBe('index');
+        expect(sr().querySelector('.ve-tab.active')?.textContent?.trim()).toBe('Index');
+        expect(editor()).not.toBeNull();
+        expect(settings()).not.toBeNull();
+        expect(panel()).toBeNull();
+      });
+
+      it('the Test tab shows the panel wired to db, ddoc, index and state, without Monaco', async () => {
+        await clickTab('Test');
+
+        expect(ve().activeTab).toBe('test');
+        expect(sr().querySelector('.ve-tab.active')?.textContent?.trim()).toBe('Test');
+        const p = panel();
+        expect(p).not.toBeNull();
+        expect([p.dbName, p.ddocId, p.indexName]).toEqual(['testdb', '_design/test', 'legacy']);
+        expect(p.state).toBe(ve().nouveauState);
+        expect(p.unsaved).toBe(false);
+        expect(editor()).toBeNull();
+      });
+
+      it('read-only users get the Test tab too', async () => {
+        ve().canWriteDb = false;
+        await element.updateComplete;
+        expect(tabLabels()).toEqual(['Index', 'Test']);
+
+        await clickTab('Test');
+
+        expect(panel()).not.toBeNull();
+        expect(panel().unsaved).toBe(false);
+      });
+
+      it('the warning callout shows above the panel unless the state is available', async () => {
+        await clickTab('Test');
+
+        await setState('unreachable');
+        expect(callout()).not.toBeNull();
+        expect(panel()).not.toBeNull();
+        expect(callout()!.compareDocumentPosition(panel()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+        await setState('available');
+        expect(callout()).toBeNull();
+        expect(panel()).not.toBeNull();
+      });
+
+      it('unsaved follows the entry: an edit makes it unsaved, putting it back makes it saved', async () => {
+        await editIndex('changed');
+        await clickTab('Test');
+        expect(panel().unsaved).toBe(true);
+
+        await clickTab('Index');
+        await editIndex(IDX);
+        await clickTab('Test');
+        expect(panel().unsaved).toBe(false);
+      });
+
+      it('unsaved follows the entry: reordered keys still count as saved', async () => {
+        emitSettings({ default_analyzer: null });
+        await element.updateComplete;
+        emitSettings({ default_analyzer: 'english' });
+        await element.updateComplete;
+        // Sanity: the entry is equal to the saved one, but its keys are in another order.
+        expect(ve().ddoc.nouveau.legacy).toEqual(ve()._savedDdoc.nouveau.legacy);
+        expect(Object.keys(ve().ddoc.nouveau.legacy)).not.toEqual(Object.keys(ve()._savedDdoc.nouveau.legacy));
+
+        await clickTab('Test');
+
+        expect(panel().unsaved).toBe(false);
+      });
+
+      it('a renamed entry, a new entry and a _new ddoc are unsaved', async () => {
+        await rename('renamed');
+        await clickTab('Test');
+        expect(panel().unsaved).toBe(true);
+
+        ve().handleAddFunction('nouveau');
+        await element.updateComplete;
+        await clickTab('Test');
+        expect(panel().indexName).toBe('new_index');
+        expect(panel().unsaved).toBe(true);
+
+        await remount('_new');
+        ve().canWriteDb = true;
+        ve().handleAddFunction('nouveau');
+        await element.updateComplete;
+        await clickTab('Test');
+        expect(panel().unsaved).toBe(true);
+      });
+
+      it('nouveau-available from the panel sets available, clears Checking…, and outlasts a refresh in flight', async () => {
+        // The panel's own info call never answers, so only the event below can settle the state.
+        vi.mocked(ctx.nouveau.info).mockReturnValue(new Promise(() => {}));
+        await setState('unknown');
+        await clickTab('Test');
+        let resolve!: (state: NouveauState) => void;
+        availability().mockReturnValue(new Promise<NouveauState>((r) => (resolve = r)));
+
+        (sr().querySelector('[data-role="nouveau-recheck"]') as HTMLElement).click();
+        await element.updateComplete;
+        expect(ve()._nouveauChecking).toBe(true);
+        availability().mockClear();
+
+        panel().dispatchEvent(new CustomEvent('nouveau-available', { bubbles: true, composed: true }));
+        await element.updateComplete;
+
+        expect(ve().nouveauState).toBe('available');
+        expect(ve()._nouveauChecking).toBe(false);
+        expect(callout()).toBeNull();
+        expect(availability()).not.toHaveBeenCalled(); // the event is the answer; nothing is asked
+
+        resolve('unknown');
+        await flush();
+        expect(ve().nouveauState).toBe('available');
+        expect(ve()._nouveauChecking).toBe(false);
+      });
+
+      it('the form survives switching to Index and back', async () => {
+        await clickTab('Test');
+        emitForm('title:apple');
+        await element.updateComplete;
+
+        await clickTab('Index');
+        expect(panel()).toBeNull();
+        await clickTab('Test');
+        expect(panel().form.q).toBe('title:apple');
+
+        await select('nouveau', 'modern');
+        await clickTab('Test');
+        expect(panel().indexName).toBe('modern');
+        expect(panel().form.q).toBe('title:apple');
+      });
+
+      it('saving from the Test tab of a non-first entry stays on Test with the form kept', async () => {
+        mockSaveAndReload();
+        await clickTab('Test');
+        emitForm('title:apple');
+        await element.updateComplete;
+
+        await ve().handleSave();
+        await flush();
+
+        expect(ve().ddoc._rev).toBe('2-x'); // the reload ran
+        expect(ve().selectedName).toBe('legacy');
+        expect(ve().activeTab).toBe('test');
+        expect(panel()).not.toBeNull();
+        expect(panel().form.q).toBe('title:apple');
+      });
+
+      it('after a save the diff baseline is the saved source', async () => {
+        await editIndex('changed');
+        mockSaveAndReload();
+
+        await ve().handleSave();
+        await flush();
+
+        expect(ve().ddoc.nouveau.legacy.index).toBe('changed');
+        expect(ve().diffSnapshot).toBe('changed');
+      });
+
+      it('raw JSON on the Test tab shows the raw editor, not a Test panel', async () => {
+        await clickTab('Test');
+        expect(panel()).not.toBeNull();
+        ve().rawMode = true;
+        await element.updateComplete;
+        expect(panel()).toBeNull();
+        expect(editor()).not.toBeNull();
+        expect(editor().language).toBe('json');
+
+        ve().rawMode = false;
+        await select('views', 'all');
+        ve().activeTab = 'test';
+        await element.updateComplete;
+        expect(sr().querySelector('.ve-test-content-inline')).not.toBeNull();
+        ve().rawMode = true;
+        await element.updateComplete;
+        expect(sr().querySelector('.ve-test-content-inline')).toBeNull();
+        expect(editor()).not.toBeNull();
+        expect(editor().language).toBe('json');
       });
     });
   });

@@ -28,7 +28,7 @@
  *  design doc an array's order is meaningful. Also drops CouchDB's own bookkeeping fields
  *  (`_id`, `_rev`, `_revisions`) wherever they appear, so a rev bump is never mistaken for a
  *  content change. */
-const sortKeys = (value: unknown): unknown => {
+export const sortKeys = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(sortKeys);
   if (value && typeof value === 'object') {
     return Object.fromEntries(
