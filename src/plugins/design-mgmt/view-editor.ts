@@ -35,6 +35,7 @@ import { isDatabaseAdmin } from '../../services/db-mgmt-service.js';
 import type { CcaMonacoEditor } from '../../components/cca-monaco-editor.js';
 import type { TestViewResult } from '../../services/design-mgmt-service.js';
 import type { NouveauState } from '../../services/nouveau-service.js';
+import { sortKeys } from '../../services/git/design-sync.js';
 import { GitTokenPrompt, reportSyncToRepoResult } from './git-sync-ui.js';
 import {
   addableSections,
@@ -53,6 +54,7 @@ import {
 } from './ddoc-sections.js';
 import { applyNouveauSettings, type NouveauIndexEntry, type NouveauSettingsChange } from './nouveau-settings.js';
 import { NOUVEAU_INDEX_DECLARATIONS } from './nouveau-index-declarations.js';
+import { DEFAULT_NOUVEAU_QUERY_FORM, type NouveauQueryForm } from './nouveau-query.js';
 import '../../components/cca-monaco-editor.js';
 import WaCheckbox from '@awesome.me/webawesome/dist/components/checkbox/checkbox.js';
 import WaSwitch from '@awesome.me/webawesome/dist/components/switch/switch.js';
@@ -158,10 +160,13 @@ export class CcaViewEditor extends CcaElement {
   @state() private nouveauState: NouveauState | 'checking' = 'checking';
   /** While a {@link refreshNouveauState} runs: "Check again" reads "Checking…" and is aria-busy. */
   @state() private _nouveauChecking = false;
-  /** Bumped by every {@link refreshNouveauState}; only the latest call may assign its answer. */
+  /** Bumped by every {@link refreshNouveauState}, and by {@link handleNouveauAvailable} to outlast
+   *  one in flight; only the latest call may assign its answer. */
   private _nouveauSeq = 0;
   /** The ddoc as last loaded or saved, for comparing an edited entry with what the server holds. */
   private _savedDdoc: Ddoc = {};
+  /** The Nouveau Test tab's query form, kept across tab and index switches and saves (#101). */
+  @state() private _nouveauQueryForm: NouveauQueryForm = DEFAULT_NOUVEAU_QUERY_FORM;
 
   @state() private quickTest: QuickTestState | null = null;
   @state() private quickTestRunning = false;
@@ -761,8 +766,10 @@ export class CcaViewEditor extends CcaElement {
       this.ddoc = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Ddoc;
       this._savedDdoc = structuredClone(this.ddoc);
       this.isJS = !this.ddoc.language || this.ddoc.language === 'javascript';
+      // A reload after a save keeps the selection, and with it the tab; only a missing one moves.
       const sections = this.getSections();
-      if (sections.length)
+      const kept = sections.some((s) => s.section === this.selectedSection && s.fns.includes(this.selectedName));
+      if (!kept && sections.length)
         this.selectFn(sections[0].section, sections[0].fns[0]);
       this._dirty = false;
       this._updateHeaderActions();
@@ -979,12 +986,9 @@ export class CcaViewEditor extends CcaElement {
         // persisted document instead of reinitializing an empty template.
         this.ddocId = ddocId;
       }
-      const currentSection = this.selectedSection;
-      const currentName = this.selectedName;
       await this.loadDesignDoc();
-      if (currentSection && currentName) {
-        this.selectFn(currentSection, currentName);
-      }
+      // The selection was kept, so willUpdate captured no new baseline: what was just saved is it.
+      this.diffSnapshot = this.getFnSource();
       saved = true;
     } catch (error: any) {
       const body = error?.body || {};
@@ -1133,11 +1137,28 @@ export class CcaViewEditor extends CcaElement {
     );
   }
 
-  private _renderViewTabs() {
-    if (!this.selectedName || this.rawMode || this.selectedSection !== 'views') {
+  /** One tab of the function header; clicking it makes `tab` the {@link activeTab}. */
+  private _renderTab(tab: CodeField | 'test', label: string) {
+    return html`<span
+      class="ve-tab ${this.activeTab === tab ? 'active' : ''}"
+      @click=${() => (this.activeTab = tab)}
+      style="cursor: pointer;"
+      >${label}</span
+    >`;
+  }
+
+  /** Views get Map / (Reduce) / Test, a Nouveau index gets Index | Test (#101); nothing else has tabs. */
+  private _renderFunctionTabs() {
+    if (!this.selectedName || this.rawMode) {
       return '';
     }
-    
+    if (this.selectedSection === 'nouveau') {
+      return html`${this._renderTab('index', 'Index')}${this._renderTab('test', 'Test')}`;
+    }
+    if (this.selectedSection !== 'views') {
+      return '';
+    }
+
     // Only show Reduce tab for custom reduce functions (not built-ins like _sum, _count)
     const reduce = this.ddoc.views?.[this.selectedName]?.reduce;
     const hasCustomReduce = this.selectedReduce === REDUCE_CUSTOM || 
@@ -1146,26 +1167,9 @@ export class CcaViewEditor extends CcaElement {
        !reduce.startsWith('_'));
     
     return html`
-      <span
-        class="ve-tab ${this.activeTab === 'map' ? 'active' : ''}"
-        @click=${() => (this.activeTab = 'map')}
-        style="cursor: pointer;"
-        >Map</span
-      >
-      ${hasCustomReduce
-        ? html`<span
-            class="ve-tab ${this.activeTab === 'reduce' ? 'active' : ''}"
-            @click=${() => (this.activeTab = 'reduce')}
-            style="cursor: pointer;"
-            >Reduce</span
-          >`
-        : ''}
-      <span
-        class="ve-tab ${this.activeTab === 'test' ? 'active' : ''}"
-        @click=${() => (this.activeTab = 'test')}
-        style="cursor: pointer;"
-        >Test</span
-      >
+      ${this._renderTab('map', 'Map')}
+      ${hasCustomReduce ? this._renderTab('reduce', 'Reduce') : ''}
+      ${this._renderTab('test', 'Test')}
     `;
   }
 
@@ -1205,7 +1209,7 @@ export class CcaViewEditor extends CcaElement {
           this.selectedName = newName;
         }}
       ></wa-input>
-      ${this._renderViewTabs()}
+      ${this._renderFunctionTabs()}
       ${this._renderDiffToggle()}
       <span style="flex: 1;"></span>
       ${this.canWriteDb
@@ -1279,9 +1283,11 @@ export class CcaViewEditor extends CcaElement {
     `;
   }
 
+  /** A Test tab shows its panel only in the structured view; raw JSON always gets the editor. */
   private _renderEditorContent() {
-    if (this.activeTab === 'test' && this.selectedSection === 'views') {
-      return this._renderTestTab();
+    if (this.activeTab === 'test' && !this.rawMode) {
+      if (this.selectedSection === 'views') return this._renderTestTab();
+      if (this.selectedSection === 'nouveau') return this._renderNouveauTestTab();
     }
     return this._renderMonacoEditor();
   }
@@ -1415,12 +1421,43 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
     `;
   }
 
+  /** The Test tab of a selected Nouveau index: queries the saved index; reading needs no write access (#101). */
+  private _renderNouveauTestTab() {
+    return html`
+      ${this._renderNouveauWarning()}
+      <cca-nouveau-query
+        class="ve-nouveau-query"
+        .dbName=${this.dbName}
+        .ddocId=${this.ddocId}
+        .indexName=${this.selectedName}
+        .state=${this.nouveauState}
+        .unsaved=${this._nouveauUnsaved}
+        .form=${this._nouveauQueryForm}
+        @nouveau-query-form-change=${this.handleNouveauQueryFormChange}
+        @nouveau-available=${this.handleNouveauAvailable}
+      ></cca-nouveau-query>
+    `;
+  }
+
   /** The selected index in `ddoc`; `undefined` when it holds none by that name (new, or renamed since). */
   private _nouveauEntry(ddoc: Ddoc): NouveauIndexEntry | undefined {
     const indexes = ddoc.nouveau;
     return indexes && Object.hasOwn(indexes, this.selectedName)
       ? (indexes[this.selectedName] as NouveauIndexEntry)
       : undefined;
+  }
+
+  /**
+   * The selected index differs from what the server holds: a new ddoc, an entry that isn't saved
+   * under this name, or one whose content changed. Key order doesn't count.
+   */
+  private get _nouveauUnsaved(): boolean {
+    const saved = this._nouveauEntry(this._savedDdoc);
+    return (
+      this.ddocId === '_new' ||
+      saved === undefined ||
+      JSON.stringify(sortKeys(this._nouveauEntry(this.ddoc))) !== JSON.stringify(sortKeys(saved))
+    );
   }
 
   private handleNouveauSettingsChange(e: CustomEvent<NouveauSettingsChange>) {
@@ -1430,6 +1467,21 @@ ${JSON.stringify(this.testResult.rows, null, 2)}</pre
       applyNouveauSettings(entry, change)
     );
     this._dirty = true;
+  }
+
+  private handleNouveauQueryFormChange(e: CustomEvent<NouveauQueryForm>) {
+    this._nouveauQueryForm = e.detail;
+  }
+
+  /**
+   * The Test tab's panel got an answer from Nouveau, which proves it available. Bumping the
+   * sequence keeps a refresh still in flight from assigning its older answer over this one.
+   */
+  private handleNouveauAvailable() {
+    if (this.nouveauState === 'available') return;
+    this._nouveauSeq++;
+    this._nouveauChecking = false;
+    this.nouveauState = 'available';
   }
 
   private _renderSaveErrorPanel() {
@@ -1938,6 +1990,10 @@ ${this.tokenPrompt.render()}
          * than cutting off what is below. Views keep their layout. */
         .ve-editor-area.ve-editor-area--nouveau {
           overflow-y: auto;
+        }
+        /* The panel's host has no padding of its own; this matches the settings panel's. */
+        .ve-nouveau-query {
+          padding: 0.75rem 1rem;
         }
         .ve-editor-area--nouveau cca-monaco-editor {
           min-height: 10rem;

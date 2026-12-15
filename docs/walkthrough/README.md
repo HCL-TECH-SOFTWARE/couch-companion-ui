@@ -73,7 +73,7 @@ Read in order for a tour; jump straight in if you know what you are looking for.
 | 2 | [Databases](02-databases.md) | Creating databases, the system databases, who may read and write |
 | 3 | [Documents](03-documents.md) | The document browser and editor, `_rev`, and what MVCC means for you |
 | 4 | [Queries and indexes](04-queries.md) | Mango selectors, the query builder, and making queries fast |
-| 5 | [Design documents and views](05-design-docs.md) | Map/reduce, the view editor and tester, conflicts |
+| 5 | [Design documents and views](05-design-docs.md) | Map/reduce, the view editor and tester, Nouveau full-text indexes, conflicts |
 | 6 | [Replication](06-replication.md) | One-shot and continuous replication, filters, monitoring |
 | 7 | [Users and roles](07-users.md) | Accounts, roles, and how CouchDB decides who may do what |
 | 8 | [Version control](08-version-control.md) | Keeping design documents in Git |

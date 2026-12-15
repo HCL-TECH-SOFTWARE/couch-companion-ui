@@ -22,7 +22,9 @@
  * unit-test fixtures. Entries marked "3.5.3 Nouveau-on" were captured on
  * 2026-12-09 against `couchdb:3.5.3` + `couchdb:3.5.3-nouveau` started with
  * `.devcontainer/docker-compose.nouveau.yml`; "recorded on 3.5.2 Nouveau-off"
- * entries come from tasks/101-nouveau-notes.md. Bodies are trimmed to the
+ * entries come from tasks/101-nouveau-notes.md. The `query*` entries were
+ * captured on 2026-12-12 against `couchdb:3.5.3` and its `-nouveau` overlay (db
+ * `nouveau_pr3_probe`; docs pie, crumble, bread; index `by_title`). Bodies are trimmed to the
  * fields that matter; `error` / `reason` are exact, except where a comment says
  * the body is inferred.
  */
@@ -40,6 +42,14 @@ export type NouveauFixtureKey =
   | 'infoDisabled'
   | 'infoIndexNotOpen'
   | 'queryOk'
+  | 'queryApple'
+  | 'queryWithDocs'
+  | 'queryBadSort'
+  | 'queryBadSyntax'
+  | 'queryCompileError'
+  | 'queryUnreachable'
+  | 'queryIndexNotFound'
+  | 'queryMissing'
   | 'saveBrokenIndex';
 
 export const NOUVEAU_FIXTURES: Record<
@@ -172,6 +182,83 @@ export const NOUVEAU_FIXTURES: Record<
         'W1t7InZhbHVlIjowLjEzMDc2NDU3LCJAdHlwZSI6ImZsb2F0In0seyJ2YWx1ZSI6ImEiLCJAdHlwZSI6InN0cmluZyJ9XV0',
     },
   },
+
+  // POST …/_nouveau/by_title {"q":"title:apple","limit":25}, captured on 3.5.3 Nouveau-on, 2026-12-12.
+  queryApple: {
+    status: 200,
+    body: {
+      update_latency: 417,
+      total_hits_relation: 'EQUAL_TO',
+      total_hits: 2,
+      ranges: {},
+      hits: [
+        { order: [{ value: 0.082873434, '@type': 'float' }, { value: 'crumble', '@type': 'string' }], id: 'crumble', fields: { title: 'Apple crumble', price: 3.0 } },
+        { order: [{ value: 0.082873434, '@type': 'float' }, { value: 'pie', '@type': 'string' }], id: 'pie', fields: { title: 'Apple pie', price: 4.5 } },
+      ],
+      counts: {},
+      bookmark: 'W1t7InZhbHVlIjowLjA4Mjg3MzQzNCwiQHR5cGUiOiJmbG9hdCJ9LHsidmFsdWUiOiJwaWUiLCJAdHlwZSI6InN0cmluZyJ9XV0',
+    },
+  },
+
+  // The same query with "limit":1,"include_docs":true: each hit gains `doc`. Captured 2026-12-12.
+  queryWithDocs: {
+    status: 200,
+    body: {
+      update_latency: 0,
+      total_hits_relation: 'EQUAL_TO',
+      total_hits: 2,
+      ranges: {},
+      hits: [
+        {
+          order: [{ value: 0.082873434, '@type': 'float' }, { value: 'crumble', '@type': 'string' }],
+          id: 'crumble',
+          fields: { title: 'Apple crumble', price: 3.0 },
+          doc: { _id: 'crumble', _rev: '1-68b4419a7fcb4fb89de2e33aad78e028', title: 'Apple crumble', price: 3 },
+        },
+      ],
+      counts: {},
+      bookmark: 'W1t7InZhbHVlIjowLjA4Mjg3MzQzNCwiQHR5cGUiOiJmbG9hdCJ9LHsidmFsdWUiOiJjcnVtYmxlIiwiQHR5cGUiOiJzdHJpbmcifV1d',
+    },
+  },
+
+  // {"q":"*:*","sort":"title"}: `title` is a `text` field, which cannot sort. Captured 2026-12-12.
+  // (`price`/`-price` and `title_s` sort fine; `price<double>` answers 400 "price<double> is not a
+  // valid sort parameter".)
+  queryBadSort: { status: 400, body: { error: 'bad_request', reason: "can't sort on field title" } },
+
+  // {"q":"title:(apple"}, captured 2026-12-12. The reason ends in two spaces, as captured.
+  queryBadSyntax: { status: 400, body: { error: 'bad_request', reason: 'Syntax Error, cannot parse title:(apple:  ' } },
+
+  // A query on an index whose function is `function (doc) { index("text", ` (saved with 201:
+  // CouchDB does not validate Nouveau functions on save), captured 2026-12-12. `error` carries the
+  // JavaScript error inside an Erlang term; `reason` is a stack trace.
+  queryCompileError: {
+    status: 500,
+    body: {
+      error: String.raw`{nocatch,{compilation_error,<<"(new Error(\"Line 1: Unexpected end of input\", \"./share/server/main.js\", 1)) (function (doc) { index(\"text\", )">>}}`,
+      reason:
+        '[{couch_os_process,prompt,2,[{file,"src/couch_os_process.erl"},{line,48}]},\n' +
+        ' {couch_query_servers,proc_prompt,2,\n' +
+        '                      [{file,"src/couch_query_servers.erl"},{line,681}]},\n' +
+        ' {nouveau_index_updater,update,1,\n' +
+        '                        [{file,"src/nouveau_index_updater.erl"},{line,98}]}]',
+    },
+  },
+
+  // POST …/_nouveau/by_title with the `nouveau` container stopped, captured 2026-12-12 (the same
+  // body as infoUnreachable).
+  queryUnreachable: {
+    status: 500,
+    body: { error: 'unknown_error', reason: 'No connection in the pool with enough capacity available to open a new stream.' },
+  },
+
+  // POST …/_design/search/_nouveau/nosuch: the ddoc has no index by that name. Captured 2026-12-12.
+  queryIndexNotFound: { status: 404, body: { error: 'not_found', reason: 'nosuch not found.' } },
+
+  // POST …/_design/nosuch/_nouveau/by_title: the ddoc does not exist. Captured 2026-12-12. With
+  // `[nouveau] enable` off the query is inferred, not captured, to answer the same body:
+  // _nouveau_info and _nouveau_analyze do (infoDisabled, analyzeDisabled).
+  queryMissing: { status: 404, body: { error: 'not_found', reason: 'missing' } },
 
   // PUT /{db}/_design/broken whose nouveau index is
   // `function (doc) { index('text', `, captured on 3.5.3 Nouveau-on,
